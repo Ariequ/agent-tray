@@ -10,3 +10,7 @@ video/douyin/_frames/
 video/douyin/_sheet/
 video/douyin/vo/
 video/douyin/build/
+video/douyin/out/
+video/douyin/vo_breeze/
+video/douyin/vo_breeze_takes/
+video/douyin/timeline_*.js

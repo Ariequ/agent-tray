@@ -152,6 +152,8 @@ python video/render.py sheet sheet.png 2 10 30   # 抽几帧拼成联系表
 python video/render.py frames demo.mp4 30        # 出完整视频（需要 ffmpeg 和 Edge）
 ```
 
+竖屏短视频版（1080×1920，带配音，画面时间点由配音时长推出来）在 [`video/douyin/`](video/douyin/)，重建步骤见那个目录的 README。
+
 ## English
 
 **Agent Tray** is a tiny Windows tray app that shows which of your local AI coding sessions need you — Claude Code (in Windows Terminal), Codex (desktop app and CLI), Grok Bot, Antigravity and Cursor — and jumps straight to the right terminal tab, conversation or window.
