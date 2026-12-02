@@ -81,6 +81,11 @@ namespace AgentTray
                     ("Cursor", "Edited export.ts, orders.controller.ts, export.test.ts")),
                 Make("u2", Source.Cursor, "给设置页补单元测试", "Cursor · mobile-app", Mobile, Status.Idle, null, 210, JumpKind.AppWindow, 0, true,
                     ("Cursor", "Edited settings.test.tsx")),
+
+                Make("m1", Source.Gemini, "周末两天的杭州行程", "Gemini 桌面应用", "", Status.Idle, null, 40, JumpKind.AppWindow, 0, true,
+                    ("周末两天的杭州行程", "Gemini 的对话存在云端，本机读不到正文，也看不出它是否还在生成。回车可以直接打开这条对话。")),
+                Make("m2", Source.Gemini, "帮我解释这段正则", "Gemini 桌面应用", "", Status.Idle, null, 260, JumpKind.AppWindow, 0, true,
+                    ("帮我解释这段正则", "Gemini 的对话存在云端，本机读不到正文，也看不出它是否还在生成。回车可以直接打开这条对话。")),
             };
         }
     }

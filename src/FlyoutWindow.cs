@@ -688,6 +688,14 @@ namespace AgentTray
             if (!All.Any(s => s.Status == Status.Needs)) foreach (var s in All.Where(s => s.Source == Source.Grok && s.Recent).Take(1)) { s.Status = Status.Needs; s.Badge = "2 未读"; }
             if (!All.Any(s => s.Status == Status.Needs && s.Source == Source.Claude)) foreach (var s in All.Where(s => s.Source == Source.Claude && s.Status == Status.Idle).Take(1)) { s.Status = Status.Needs; s.Badge = "等待确认"; }
             SetMode("compact", save: false); _selectedKey = null; Refresh(true); Save("8-compact");
+            // a closed session selected in the full list: what "resume" looks like before the click
+            var closed = All.FirstOrDefault(s => s.Jump == JumpKind.ResumeInNewTab && s.Source == Source.Claude && s.Recent);
+            if (closed != null)
+            {
+                SetMode("expanded", save: false); _tray.State.View = "source"; _selectedKey = closed.Key; Refresh(true);
+                if (_rowElems.TryGetValue(closed.Key, out var el)) { el.BringIntoView(); UpdateLayout(); }
+                Save("9-resume"); _tray.State.View = view; _selectedKey = null;
+            }
             _menuOpen = false;
         }
 
