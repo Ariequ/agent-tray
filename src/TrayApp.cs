@@ -166,7 +166,7 @@ namespace AgentTray
             _state.SnoozeUntil.Remove(s.Key);
             _state.Save();
             _flyout.Hide();
-            var err = Jumper.Jump(s);
+            var err = Jumper.Jump(s, late => _app.Dispatcher.BeginInvoke(() => _icon.ShowBalloonTip(4000, "没能打开对话", late, Forms.ToolTipIcon.Warning)));
             if (err != null) _icon.ShowBalloonTip(4000, "跳转失败", err, Forms.ToolTipIcon.Warning);
         }
 

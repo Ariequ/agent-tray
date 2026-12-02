@@ -53,11 +53,14 @@ namespace AgentTray
         public string App;             // AppWindow jumps: process name of the desktop app that owns the session
         public bool OpenFolder;        // AppWindow jumps: the app is VS Code based, so passing Cwd focuses that workspace's window
 
+        /// <summary>The standalone Antigravity app lists its conversations as links in the sidebar, so the jump can open this one.</summary>
+        public bool OpensConversation => Jump == JumpKind.AppWindow && Source == Source.Antigravity && !OpenFolder && !string.IsNullOrEmpty(ProviderId);
+
         public string JumpLabel => Jump switch
         {
             JumpKind.CodexDesktop => "在 Codex 打开",
             JumpKind.GrokApp => "在 Grok Bot 打开",
-            JumpKind.AppWindow => OpenFolder ? $"切到 {App} 里这个项目的窗口" : $"切到 {App} 窗口",
+            JumpKind.AppWindow => OpensConversation ? $"在 {App} 里打开这条对话" : OpenFolder ? $"切到 {App} 里这个项目的窗口" : $"切到 {App} 窗口",
             JumpKind.ResumeInNewTab => "在新终端 resume",
             _ => "跳转到终端",
         };

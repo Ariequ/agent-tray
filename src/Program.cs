@@ -29,13 +29,14 @@ namespace AgentTray
             int dump = Array.IndexOf(args, "--dump");
             if (dump >= 0) return Dump(args.Length > dump + 1 ? args[dump + 1] : "agenttray-dump.txt", args.Contains("--preview"));
 
-            // debug: --jump codex|grok <id>, --jump cursor|antigravity <folder or ->  exercises the same jump path as the panel
+            // debug: --jump codex|grok <id>, --jump cursor <folder or ->, --jump antigravity <conversation id or ->
+            // exercises the same jump path as the panel
             int jmp = Array.IndexOf(args, "--jump");
             if (jmp >= 0 && args.Length > jmp + 2)
             {
                 string kind = args[jmp + 1], arg = args[jmp + 2];
-                var s = kind == "cursor" || kind == "antigravity"
-                    ? new Session { Jump = JumpKind.AppWindow, App = kind == "cursor" ? "Cursor" : "Antigravity", Cwd = arg == "-" ? "" : arg, OpenFolder = kind == "cursor" && arg != "-" }
+                var s = kind == "cursor" ? new Session { Source = Source.Cursor, Jump = JumpKind.AppWindow, App = "Cursor", Cwd = arg == "-" ? "" : arg, OpenFolder = arg != "-" }
+                    : kind == "antigravity" ? new Session { Source = Source.Antigravity, Jump = JumpKind.AppWindow, App = "Antigravity", ProviderId = arg == "-" ? null : arg, Title = arg }
                     : new Session { ProviderId = arg, Jump = kind == "grok" ? JumpKind.GrokApp : JumpKind.CodexDesktop };
                 string err = Jumper.Jump(s);
                 if (err != null) Console.Error.WriteLine(err);

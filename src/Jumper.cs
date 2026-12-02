@@ -11,7 +11,11 @@ namespace AgentTray
 {
     internal static class Jumper
     {
-        public static string Jump(Session s)
+        /// <summary>
+        /// Returns null on success or a message to show. <paramref name="late"/> receives a failure that is only known after
+        /// the call returned (a jump that keeps working in the background); without it such a jump blocks until it is done.
+        /// </summary>
+        public static string Jump(Session s, Action<string> late = null)
         {
             if (s.DemoLines != null) return "演示模式：不会真的跳转";
             try
@@ -28,7 +32,7 @@ namespace AgentTray
                         Native.OpenKeepingMaximized("Grok Bot", () => OpenUrl("grokbot://app/v1/agent?id=" + Uri.EscapeDataString(s.ProviderId)));
                         return null;
                     case JumpKind.AppWindow:
-                        return OpenAppWindow(s);
+                        return OpenAppWindow(s, late);
                     default:
                         return ResumeInNewTab(s);
                 }
@@ -37,24 +41,84 @@ namespace AgentTray
         }
 
         /// <summary>
-        /// Antigravity and Cursor have no link that opens one given conversation, so the jump lands on the right window.
+        /// Antigravity and Cursor have no link that opens one given conversation, so the jump starts from the right window.
         /// Cursor (and the Antigravity IDE) are VS Code builds: starting the exe with a folder focuses the window that has
         /// that folder open, or opens it. Without a folder, the app's existing window is brought forward as it is.
+        /// Antigravity then gets its conversation opened from the sidebar, see <see cref="ClickConversationLink"/>.
         /// </summary>
-        private static string OpenAppWindow(Session s)
+        private static string OpenAppWindow(Session s, Action<string> late)
         {
             IntPtr win = Native.MainWindowOf(s.App);
             bool folder = s.OpenFolder && !string.IsNullOrEmpty(s.Cwd) && System.IO.Directory.Exists(s.Cwd);
-            if (!folder && win != IntPtr.Zero) { Native.BringToFront(win); return null; }
-            string exe = AppExe(s.App);
-            if (exe == null) return $"没找到 {s.App}，它可能没有安装";
-            Native.OpenKeepingMaximized(s.App, () =>
+            bool running = win != IntPtr.Zero;
+            if (!folder && running) Native.BringToFront(win);
+            else
             {
-                var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
-                if (folder) psi.ArgumentList.Add(s.Cwd);
-                Process.Start(psi)?.Dispose();
-            });
-            return null;
+                string exe = AppExe(s.App);
+                if (exe == null) return $"没找到 {s.App}，它可能没有安装";
+                Native.OpenKeepingMaximized(s.App, () =>
+                {
+                    var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
+                    if (folder) psi.ArgumentList.Add(s.Cwd);
+                    Process.Start(psi)?.Dispose();
+                });
+            }
+            if (!s.OpensConversation) return null;
+
+            // Reading another app's UI tree takes a second or more, so it runs off the caller's (UI) thread.
+            string app = s.App, id = s.ProviderId, title = s.Title, err = null;
+            var t = new Thread(() =>
+            {
+                try { if (!ClickConversationLink(app, id, running ? 6000 : 30000)) err = $"已切到 {app}，但侧边栏里没找到「{title}」。它可能被折叠或归档了，请在 {app} 里手动打开。"; }
+                catch (Exception e) { err = e.Message; }
+                if (err != null) late?.Invoke(err);
+            }) { IsBackground = true };
+            t.SetApartmentState(ApartmentState.MTA);
+            t.Start();
+            if (late != null) return null;
+            t.Join(); // no one to report to later (command line): wait for the result here
+            return err;
+        }
+
+        /// <summary>
+        /// Antigravity's sidebar lists each conversation as a link whose target ends in /c/&lt;conversation id&gt;. There is no
+        /// URL scheme route or command-line switch for "open this conversation", so the link is found and invoked through
+        /// UI Automation, the same way a terminal tab is selected. Chromium builds its accessibility tree on demand: the
+        /// first query returns only the window frame and the page shows up a second or two later, longer right after the
+        /// app starts, hence the polling. Once conversation links are visible but ours is not among them, a short grace
+        /// period covers a sidebar that is still filling in, then the search gives up.
+        /// </summary>
+        private static bool ClickConversationLink(string app, string id, int timeoutMs)
+        {
+            string tail = "/c/" + id;
+            var links = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink);
+            var sw = Stopwatch.StartNew();
+            long listSeenAt = -1;
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                IntPtr win = Native.MainWindowOf(app);
+                if (win != IntPtr.Zero)
+                {
+                    try
+                    {
+                        bool anyConversation = false;
+                        foreach (AutomationElement a in AutomationElement.FromHandle(win).FindAll(TreeScope.Descendants, links))
+                        {
+                            if (!a.TryGetCurrentPattern(ValuePattern.Pattern, out object v)) continue;
+                            string url = ((ValuePattern)v).Current.Value ?? "";
+                            if (url.Contains("/c/")) anyConversation = true;
+                            if (!url.EndsWith(tail, StringComparison.OrdinalIgnoreCase)) continue;
+                            ((InvokePattern)a.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+                            return true;
+                        }
+                        if (anyConversation && listSeenAt < 0) listSeenAt = sw.ElapsedMilliseconds;
+                    }
+                    catch { } // the tree changes under us while the page loads; just look again
+                }
+                if (listSeenAt >= 0 && sw.ElapsedMilliseconds - listSeenAt > 2000) return false;
+                Thread.Sleep(300);
+            }
+            return false;
         }
 
         private static string AppExe(string app)
