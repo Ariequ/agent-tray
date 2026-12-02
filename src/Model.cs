@@ -5,9 +5,30 @@ using System.Text.Json;
 
 namespace AgentTray
 {
-    internal enum Source { Claude, Codex, Grok }
+    internal enum Source { Claude, Codex, Grok, Antigravity, Cursor }
     internal enum Status { Needs = 0, Working = 1, Idle = 2 }
-    internal enum JumpKind { Terminal, CodexDesktop, GrokApp, ResumeInNewTab }
+    internal enum JumpKind { Terminal, CodexDesktop, GrokApp, ResumeInNewTab, AppWindow }
+
+    internal static class Sources
+    {
+        public static readonly Source[] All = { Source.Claude, Source.Codex, Source.Grok, Source.Antigravity, Source.Cursor };
+
+        /// <summary>Short name for chips and meta lines.</summary>
+        public static string Name(Source s) => s.ToString();
+
+        /// <summary>Product name for section headers and notifications.</summary>
+        public static string App(Source s) => s == Source.Grok ? "Grok Bot" : s.ToString();
+
+        public static int Older(Source s) => s switch
+        {
+            Source.Claude => ClaudeCollector.OlderCount,
+            Source.Codex => CodexCollector.OlderCount,
+            Source.Grok => GrokCollector.OlderCount,
+            Source.Antigravity => AntigravityCollector.OlderCount,
+            Source.Cursor => CursorCollector.OlderCount,
+            _ => 0,
+        };
+    }
 
     internal sealed class Session
     {
@@ -29,11 +50,14 @@ namespace AgentTray
         public string ConsoleTitle;    // raw console title of the terminal process (matches the WT tab name)
         public bool Pinned;
         public List<PreviewLine> DemoLines; // demo mode only
+        public string App;             // AppWindow jumps: process name of the desktop app that owns the session
+        public bool OpenFolder;        // AppWindow jumps: the app is VS Code based, so passing Cwd focuses that workspace's window
 
         public string JumpLabel => Jump switch
         {
             JumpKind.CodexDesktop => "在 Codex 打开",
             JumpKind.GrokApp => "在 Grok Bot 打开",
+            JumpKind.AppWindow => OpenFolder ? $"切到 {App} 里这个项目的窗口" : $"切到 {App} 窗口",
             JumpKind.ResumeInNewTab => "在新终端 resume",
             _ => "跳转到终端",
         };

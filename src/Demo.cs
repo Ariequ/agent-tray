@@ -22,14 +22,16 @@ namespace AgentTray
                 ProviderId = Guid.NewGuid().ToString(),
                 DemoLines = new List<PreviewLine>(),
             };
-            if (src != Source.Grok) s.ResumeCommand = src == Source.Claude ? $"cd /d \"{cwd}\" && claude --resume {s.ProviderId}" : $"codex resume {s.ProviderId}";
+            if (src == Source.Claude) s.ResumeCommand = $"cd /d \"{cwd}\" && claude --resume {s.ProviderId}";
+            else if (src == Source.Codex) s.ResumeCommand = $"codex resume {s.ProviderId}";
+            if (jump == JumpKind.AppWindow) { s.App = src.ToString(); s.OpenFolder = src == Source.Cursor; }
             foreach (var (who, text) in lines) s.DemoLines.Add(new PreviewLine { Who = who, Text = text });
             return s;
         }
 
         public static List<Session> Sessions()
         {
-            ClaudeCollector.OlderCount = 6; CodexCollector.OlderCount = 12; GrokCollector.OlderCount = 4;
+            ClaudeCollector.OlderCount = 6; CodexCollector.OlderCount = 12; GrokCollector.OlderCount = 4; AntigravityCollector.OlderCount = 3; CursorCollector.OlderCount = 5;
             const string Shop = @"C:\dev\shop-web", Api = @"C:\dev\api-server", Docs = @"C:\dev\docs-site", Mobile = @"C:\dev\mobile-app";
             return new List<Session>
             {
@@ -68,6 +70,17 @@ namespace AgentTray
                     ("社媒运营", "明天的三条推文草稿已排期，发布时间 9:00 / 13:00 / 20:00。")),
                 Make("g3", Source.Grok, "论文速读", "Grok Bot", "", Status.Idle, null, 300, JumpKind.GrokApp, 0, true,
                     ("论文速读", "今天 arXiv 上和 agent 评测相关的论文有 4 篇，摘要已整理。")),
+
+                Make("a1", Source.Antigravity, "重做搜索页筛选器", "Antigravity · shop-web · 含 2 个子任务", Shop, Status.Working, null, 0.3, JumpKind.AppWindow, 0, true,
+                    ("你", "搜索页的筛选器改成多选，并且把选中的条件同步到 URL"),
+                    ("Antigravity", "先改筛选状态的数据结构，再让浏览器子任务把多选、清空、刷新后恢复三条路径各跑一遍。")),
+                Make("a2", Source.Antigravity, "对比三家图表库", "Antigravity", "", Status.Idle, null, 130, JumpKind.AppWindow, 0, true,
+                    ("Antigravity", "结论：数据量在一万点以内选 A，要画布缩放和大数据量选 B。对比表和各自的最小示例都放进了文档。")),
+
+                Make("u1", Source.Cursor, "订单导出支持 CSV", "Cursor · api-server", Api, Status.Needs, "完成未看", 4, JumpKind.AppWindow, 0, true,
+                    ("Cursor", "Edited export.ts, orders.controller.ts, export.test.ts")),
+                Make("u2", Source.Cursor, "给设置页补单元测试", "Cursor · mobile-app", Mobile, Status.Idle, null, 210, JumpKind.AppWindow, 0, true,
+                    ("Cursor", "Edited settings.test.tsx")),
             };
         }
     }

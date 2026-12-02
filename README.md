@@ -1,6 +1,6 @@
 # Agent Tray
 
-**一眼看出哪个 AI 会话在等你。** Windows 托盘小工具，汇总本机 Claude Code、Codex（桌面版和 CLI）、Grok Bot 的会话闲忙，一键跳到对应的终端标签页或对话。
+**一眼看出哪个 AI 会话在等你。** Windows 托盘小工具，汇总本机 Claude Code、Codex（桌面版和 CLI）、Grok Bot、Antigravity、Cursor 的会话闲忙，一键跳到对应的终端标签页、对话或窗口。
 
 ![演示](docs/demo.gif)
 
@@ -10,7 +10,7 @@
 
 ## 为什么做这个
 
-同时开着五个 Claude 终端、几个 Codex 对话、几个 Grok bot 时：
+同时开着五个 Claude 终端、几个 Codex 对话、几个 Grok bot，再加上 Antigravity 和 Cursor 时：
 
 - **等你确认的，没人看见**：权限提示停在某个标签页里，一等就是半小时。
 - **做完了，也没人知道**：只能一个个标签页翻过去看。
@@ -22,9 +22,9 @@
 |---|---|
 | 托盘图标就是状态灯 | 橙色数字：N 个会话需要你；蓝色转圈：有会话在干活；灰圈：全部空闲 |
 | 简要面板（单击托盘） | 只列「需要你」的会话：等待确认、完成未看、Codex 有新回复、Grok 有未读 |
-| 一键跳转 | Claude / Codex CLI：切到 Windows Terminal 里对应的那个标签页；Codex 桌面版：打开那条对话；Grok Bot：切到那个 bot |
+| 一键跳转 | Claude / Codex CLI：切到 Windows Terminal 里对应的那个标签页；Codex 桌面版：打开那条对话；Grok Bot：切到那个 bot；Cursor：切到打开着那个项目的窗口；Antigravity：切到它的窗口 |
 | 关掉的会话也能接着用 | 终端已经关了，点「跳转」自动在新标签页 `claude --resume` / `codex resume` |
-| 展开面板 | 搜索；按状态 / 按来源分组；只看某一个来源；Claude 已关闭的会话和 Codex、Grok 默认只列最近 24 小时的，Ctrl+H 看更早的 |
+| 展开面板 | 搜索；按状态 / 按来源分组；只看某一个来源（本机没有会话的工具不显示）；Claude 已关闭的会话和其他来源默认只列最近 24 小时的，Ctrl+H 看更早的 |
 | 预览 | 不切过去，先看最近几轮对话说到哪了 |
 | 完成通知 | 会话变成「需要你」时弹系统通知，正文带上它最新的回复；点通知直接跳过去 |
 | 稍后提醒 / 置顶 / 暂停通知 | 10 分钟后再提醒；常用会话置顶；暂停通知 1 小时或到明早 |
@@ -57,12 +57,12 @@
    - `# procs` 下列出本机正在运行的 `claude.exe` / `codex.exe`；
    - `# sessions` 下每行一个会话，格式是 `[来源] 状态 '标题' | 副标题 | ...`。
    用户本机装了哪些工具，就应该看到哪些来源。某个来源一条都没有，先确认用户确实在用它（数据位置见下文「数据从哪来」），再向用户说明。
-6. **启动**：运行 `Start-Process bin\Release\net8.0-windows\AgentTray.exe`。任务栏右下角会出现托盘图标（可能被收在 `^` 里）。这一步之后，请用户自己单击托盘图标确认面板能打开，因为 AI 看不到用户的屏幕。
+6. **启动**：运行 `Start-Process bin\Release\net8.0-windows\AgentTray.exe`。从 AI 会话里启动是安全的：托盘启动时会丢掉继承来的环境变量（见「数据从哪来」下面的说明）。任务栏右下角会出现托盘图标（可能被收在 `^` 里）。这一步之后，请用户自己单击托盘图标确认面板能打开，因为 AI 看不到用户的屏幕。
 7. **开机启动（先问用户）**：用户同意后，让用户右键托盘图标，勾选「开机启动」。它写的是 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `AgentTray`。
 8. **告诉用户**：
    - 单击托盘：打开 / 关闭面板；双击托盘或按 `Ctrl+Alt+J`：跳到等得最久的那个会话；`Ctrl+Alt+A`：打开展开面板。
    - `Ctrl+Alt+A` 和 QQ 截图的默认热键冲突。被占用时热键会注册失败，按了没反应，单击托盘照样能用。
-   - 本工具只读本地文件，不联网，不修改 Claude / Codex / Grok 的任何配置，不安装 hook。
+   - 本工具只读本地文件，不联网，不修改 Claude / Codex / Grok / Antigravity / Cursor 的任何配置，不安装 hook。
 
 **更新**：在源码目录 `git pull`；右键托盘选「退出」，再 `dotnet build -c Release`（运行中的 exe 会被锁住，没法覆盖）；最后重新启动。
 
@@ -109,10 +109,13 @@ Start-Process bin\Release\net8.0-windows\AgentTray.exe
 | Claude Code | 正在运行的 `claude.exe`（工作目录、命令行、控制台标题）；`~/.claude/projects/*/*.jsonl` | 控制台标题前缀：转圈字符 = 工作中，`✳` = 空闲。空闲且最后一条是还没结果的工具调用 = 等待确认 | 临时改控制台标题做标记，用 UI Automation 找到 Windows Terminal 里对应的标签页并选中 |
 | Codex 桌面版 / CLI | `~/.codex/state_5.sqlite`（只读打开）和 rollout 文件 | rollout 最后一个事件是 `task_started` = 工作中；桌面版有未读回合 = 有新回复 | 桌面版用 `codex://threads/<id>`；CLI 切标签页或 `codex resume` |
 | Grok Bot | `%APPDATA%\Grok Bot\sand-client-persistence\*.blob` 里的 bot 列表和对话记录 | bot 有未读 = 需要你 | `grokbot://app/v1/agent?id=<id>` |
+| Antigravity（独立版和 IDE） | `~/.gemini/antigravity/conversation_summaries.db` 和 `~/.gemini/antigravity-ide/` 下的同名库（只读打开） | 对话状态是 `RUNNING` / `BUSY` = 工作中；运行中且最后一步在等批准 = 等待确认；子任务不单列，计入父对话 | 把 Antigravity 的窗口提到前台 |
+| Cursor | `%APPDATA%\Cursor\User\globalStorage\state.vscdb` 的 `composerHeaders` 表（只读打开） | 正在生成回复 = 工作中；`hasBlockingPendingActions` = 等待确认；`hasUnreadMessages` = 有新回复 | 用项目目录启动 `Cursor.exe`，切到打开着这个项目的窗口 |
 
 - 自动化会话会被排除：`claude -p` 写出的会话记录 `entrypoint` 是 `sdk-cli`，不会出现在列表里。
-- 「完成未看」：终端会话从工作中变成空闲、而你还没切到那个标签页看过，就算一次。
-- 不读任何凭据文件。用户状态（已看、稍后提醒、置顶）存在 `%APPDATA%\AgentTray\state.json`。
+- 「完成未看」：终端会话从工作中变成空闲、而你还没切到那个标签页看过，就算一次。Antigravity 和 Cursor 没有已读记录，按「它安静下来时，它的窗口不在前台」算。
+- 托盘启动的程序（新标签页里 resume 的 `claude` / `codex`、各个桌面应用）会继承托盘的环境变量。托盘如果是从某个 AI 会话里启动的，会带着那个会话的私有变量：resume 出来的 Claude Code 看到 `CLAUDE_CODE_CHILD_SESSION` 会把自己当成子会话，不再保存对话记录。所以托盘启动时会丢掉继承来的环境，换成和从资源管理器启动一样的环境（只保留 `AGENTTRAY_*`）。
+- 不读任何凭据文件，也不读 Antigravity 守护进程的令牌和 Cursor 记录里的密钥字段。用户状态（已看、稍后提醒、置顶）存在 `%APPDATA%\AgentTray\state.json`。
 
 ## 已知限制
 
@@ -120,6 +123,8 @@ Start-Process bin\Release\net8.0-windows\AgentTray.exe
 - 跳到具体标签页只支持 Windows Terminal。VS Code 终端、conhost 只能把所在窗口提到前台。
 - 「等待确认」是按会话记录推断的，没有接 Claude Code 的 hook，偶尔会误判。
 - Codex 桌面版被链接唤起时，会把最小化前是最大化的窗口还原成普通大小，本工具在跳转前会先帮它恢复成最大化。
+- Antigravity 和 Cursor 没有「打开某一条对话」的链接，跳转只能到窗口，到了之后要自己点开那条对话。Cursor 的对话正文是加密存的，预览只有它自己的一行摘要（改了哪些文件）。
+- Antigravity 和 Cursor 的「工作中」「等待确认」是按它们本地库里的字段判断的，作者机器上还没有在真实运行中的对话上验证过；判断不准请提 issue。
 
 ## 开发
 
@@ -131,8 +136,10 @@ bin\Release\net8.0-windows\AgentTray.exe --dump out.txt --preview
 $env:AGENTTRAY_DEMO = "1"
 # 把面板各状态渲染成 PNG 后退出（AGENTTRAY_SNAP_SCALE=2 出 2 倍图）
 $env:AGENTTRAY_SNAP = "$PWD\snap"; bin\Release\net8.0-windows\AgentTray.exe
-# 走真实的跳转逻辑
+# 走真实的跳转逻辑（codex|grok <id>，cursor <项目目录>，antigravity -）
 bin\Release\net8.0-windows\AgentTray.exe --jump codex <thread-id>
+# 列出托盘启动时丢掉了哪些继承来的环境变量（只写变量名）
+bin\Release\net8.0-windows\AgentTray.exe --env env.txt
 ```
 
 崩溃日志：`%APPDATA%\AgentTray\crash.log`。
@@ -147,12 +154,13 @@ python video/render.py frames demo.mp4 30        # 出完整视频（需要 ffmp
 
 ## English
 
-**Agent Tray** is a tiny Windows tray app that shows which of your local AI coding sessions need you — Claude Code (in Windows Terminal), Codex (desktop app and CLI) and Grok Bot — and jumps straight to the right terminal tab or conversation.
+**Agent Tray** is a tiny Windows tray app that shows which of your local AI coding sessions need you — Claude Code (in Windows Terminal), Codex (desktop app and CLI), Grok Bot, Antigravity and Cursor — and jumps straight to the right terminal tab, conversation or window.
 
 - Tray icon as a status light: orange count = sessions waiting for you, blue spinner = working, gray ring = all idle.
-- One click jumps to the exact Windows Terminal tab (via a temporary console-title marker + UI Automation), Codex thread (`codex://`) or Grok bot (`grokbot://`). Closed sessions are resumed in a new tab automatically.
+- One click jumps to the exact Windows Terminal tab (via a temporary console-title marker + UI Automation), Codex thread (`codex://`) or Grok bot (`grokbot://`). Closed sessions are resumed in a new tab automatically. Cursor jumps to the window that has the project open; Antigravity to its window.
 - Notifications include the agent's latest reply.
 - Read-only: it only reads local files and process info, never touches the network, configs or hooks.
+- Safe to start from inside an agent session: it drops the inherited environment at startup, so a resumed Claude Code does not mistake itself for a child session and stop saving its transcript.
 - UI is Chinese only for now.
 
 **Install with your AI assistant:** ask it to *"install Agent Tray following the AI install steps in the README of https://github.com/Ariequ/agent-tray"*. Manually: install the .NET 8 SDK, then `git clone`, `dotnet build -c Release`, and run `bin\Release\net8.0-windows\AgentTray.exe`.

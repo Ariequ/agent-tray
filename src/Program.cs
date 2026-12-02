@@ -12,15 +12,33 @@ namespace AgentTray
         [STAThread]
         private static int Main(string[] args)
         {
+            // debug: --env <file> writes the names of the variables the tray would hand to what it launches
+            int envArg = Array.IndexOf(args, "--env");
+            var inherited = Environment.GetEnvironmentVariables().Keys.Cast<string>().ToList();
+            int dropped = Native.ResetToLogonEnvironment();
+            if (envArg >= 0 && args.Length > envArg + 1)
+            {
+                var now = new HashSet<string>(Environment.GetEnvironmentVariables().Keys.Cast<string>(), StringComparer.OrdinalIgnoreCase);
+                // what a launched program really receives: start one the same way a resume does and let it list its variables
+                string childOut = args[envArg + 1] + ".child";
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c set > \"{childOut}\"") { UseShellExecute = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden })?.WaitForExit(5000); } catch { }
+                File.WriteAllText(args[envArg + 1], $"dropped {dropped}: {string.Join(" ", inherited.Where(k => !now.Contains(k)).OrderBy(k => k))}\nkept {now.Count}: {string.Join(" ", now.OrderBy(k => k))}\n", new UTF8Encoding(false));
+                return 0;
+            }
+
             int dump = Array.IndexOf(args, "--dump");
             if (dump >= 0) return Dump(args.Length > dump + 1 ? args[dump + 1] : "agenttray-dump.txt", args.Contains("--preview"));
 
-            // debug: --jump codex|grok <id>  exercises the same jump path as the panel
+            // debug: --jump codex|grok <id>, --jump cursor|antigravity <folder or ->  exercises the same jump path as the panel
             int jmp = Array.IndexOf(args, "--jump");
             if (jmp >= 0 && args.Length > jmp + 2)
             {
-                var s = new Session { ProviderId = args[jmp + 2], Jump = args[jmp + 1] == "grok" ? JumpKind.GrokApp : JumpKind.CodexDesktop };
-                Jumper.Jump(s);
+                string kind = args[jmp + 1], arg = args[jmp + 2];
+                var s = kind == "cursor" || kind == "antigravity"
+                    ? new Session { Jump = JumpKind.AppWindow, App = kind == "cursor" ? "Cursor" : "Antigravity", Cwd = arg == "-" ? "" : arg, OpenFolder = kind == "cursor" && arg != "-" }
+                    : new Session { ProviderId = arg, Jump = kind == "grok" ? JumpKind.GrokApp : JumpKind.CodexDesktop };
+                string err = Jumper.Jump(s);
+                if (err != null) Console.Error.WriteLine(err);
                 Thread.Sleep(2500); // let the re-maximize watcher finish
                 return 0;
             }
@@ -56,6 +74,8 @@ namespace AgentTray
             all.AddRange(ClaudeCollector.Collect(procs));
             all.AddRange(CodexCollector.Collect(procs));
             all.AddRange(GrokCollector.Collect());
+            all.AddRange(AntigravityCollector.Collect());
+            all.AddRange(CursorCollector.Collect());
             return all;
         }
 
@@ -67,15 +87,20 @@ namespace AgentTray
             sb.AppendLine($"# procs ({sw.ElapsedMilliseconds} ms)");
             foreach (var p in procs) sb.AppendLine($"{p.Pid} {p.Name} title='{p.Title}' cwd='{p.Cwd}' cmd='{p.Cmd}'");
             var all = new List<Session>();
-            all.AddRange(ClaudeCollector.Collect(procs));
-            all.AddRange(CodexCollector.Collect(procs));
-            all.AddRange(GrokCollector.Collect());
-            sb.AppendLine($"# sessions ({sw.ElapsedMilliseconds} ms) claudeOlder={ClaudeCollector.OlderCount} codexOlder={CodexCollector.OlderCount} grokOlder={GrokCollector.OlderCount}");
+            var took = new List<string>();
+            void Run(string name, Func<List<Session>> collect) { long t0 = sw.ElapsedMilliseconds; all.AddRange(collect()); took.Add($"{name} {sw.ElapsedMilliseconds - t0}"); }
+            Run("claude", () => ClaudeCollector.Collect(procs));
+            Run("codex", () => CodexCollector.Collect(procs));
+            Run("grok", GrokCollector.Collect);
+            Run("antigravity", AntigravityCollector.Collect);
+            Run("cursor", CursorCollector.Collect);
+            sb.AppendLine($"# per collector, ms: {string.Join(", ", took)}");
+            sb.AppendLine($"# sessions ({sw.ElapsedMilliseconds} ms) claudeOlder={ClaudeCollector.OlderCount} codexOlder={CodexCollector.OlderCount} grokOlder={GrokCollector.OlderCount} agyOlder={AntigravityCollector.OlderCount} cursorOlder={CursorCollector.OlderCount}");
             foreach (var s in all.OrderBy(s => s.Source).ThenBy(s => s.Status))
             {
                 sb.AppendLine($"[{s.Source}] {s.Status} {(s.Recent ? "" : "(old) ")}'{s.Title}' | {s.Sub} | badge={s.Badge} | {Fmt.Ago(s.LastActivityUtc)} | pid={s.Pid} jump={s.Jump} id={s.ProviderId}");
-                if (withPreview && s.Recent) sb.AppendLine($"      [toast] {TrayApp.LastReply(s)}");
-                if (withPreview && s.Recent)
+                if (withPreview && (s.Recent || s.Jump == JumpKind.AppWindow)) sb.AppendLine($"      [toast] {TrayApp.LastReply(s)}");
+                if (withPreview && (s.Recent || s.Jump == JumpKind.AppWindow))
                     foreach (var l in Preview.Load(s, 3)) sb.AppendLine($"      {l.Who}: {l.Text.Replace('\n', ' ').Substring(0, Math.Min(90, l.Text.Length))}");
             }
             File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));

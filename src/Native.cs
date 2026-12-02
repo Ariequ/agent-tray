@@ -228,6 +228,70 @@ namespace AgentTray
             GetWindowThreadProcessId(GetForegroundWindow(), out int pid);
             return pid;
         }
+
+        public static string ForegroundProcessName()
+        {
+            try { using var p = System.Diagnostics.Process.GetProcessById(ForegroundPid()); return p.ProcessName; }
+            catch { return null; }
+        }
+
+        // ---------- environment ----------
+        [DllImport("userenv.dll", SetLastError = true)] private static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
+        [DllImport("userenv.dll")] private static extern bool DestroyEnvironmentBlock(IntPtr env);
+        [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+
+        /// <summary>The environment a program gets when the user starts it from Explorer: machine + user variables, nothing inherited.</summary>
+        private static Dictionary<string, string> LogonEnvironment()
+        {
+            if (!OpenProcessToken(GetCurrentProcess(), 0x0008 | 0x0002 | 0x0004 /*QUERY | DUPLICATE | IMPERSONATE*/, out IntPtr token)) return null;
+            try
+            {
+                if (!CreateEnvironmentBlock(out IntPtr block, token, false)) return null;
+                try
+                {
+                    var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    for (IntPtr p = block; ;)
+                    {
+                        string entry = Marshal.PtrToStringUni(p);
+                        if (string.IsNullOrEmpty(entry)) break;
+                        int eq = entry.IndexOf('=', 1); // names like "=C:" start with '='
+                        if (eq > 0 && entry[0] != '=') env[entry.Substring(0, eq)] = entry.Substring(eq + 1);
+                        p += (entry.Length + 1) * 2;
+                    }
+                    return env;
+                }
+                finally { DestroyEnvironmentBlock(block); }
+            }
+            finally { CloseHandle(token); }
+        }
+
+        /// <summary>
+        /// Everything the tray launches (a resumed claude/codex in a new terminal tab, the desktop apps) inherits the tray's
+        /// environment. If the tray itself was started from inside an agent session, that carries the session's private
+        /// variables along: a resumed Claude Code then sees CLAUDE_CODE_CHILD_SESSION, takes itself for a sub-session and
+        /// stops saving its transcript. So the tray drops whatever it inherited and runs with the plain logon environment.
+        /// AGENTTRAY_* stays: those are this program's own switches.
+        /// </summary>
+        public static int ResetToLogonEnvironment()
+        {
+            int removed = 0;
+            try
+            {
+                var clean = LogonEnvironment();
+                if (clean == null || !clean.ContainsKey("SystemRoot") || !clean.ContainsKey("USERPROFILE")) return 0;
+                foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
+                {
+                    string k = (string)e.Key;
+                    if (k.Length == 0 || k[0] == '=' || k.StartsWith("AGENTTRAY_", StringComparison.OrdinalIgnoreCase) || clean.ContainsKey(k)) continue;
+                    Environment.SetEnvironmentVariable(k, null);
+                    removed++;
+                }
+                foreach (var kv in clean) Environment.SetEnvironmentVariable(kv.Key, kv.Value);
+            }
+            catch { }
+            return removed;
+        }
     }
 
     /// <summary>Minimal read-only SQLite access through Windows' built-in winsqlite3.dll.</summary>

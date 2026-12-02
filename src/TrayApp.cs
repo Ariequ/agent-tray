@@ -75,22 +75,28 @@ namespace AgentTray
                 {
                     var list = Program.CollectAll();
                     string fgTab = Jumper.ForegroundTabName();
-                    _app.Dispatcher.BeginInvoke(() => Apply(list, fgTab));
+                    string fgProc = Native.ForegroundProcessName();
+                    _app.Dispatcher.BeginInvoke(() => Apply(list, fgTab, fgProc));
                 }
                 catch { }
                 finally { Interlocked.Exchange(ref _collecting, 0); }
             });
         }
 
-        private void Apply(List<Session> list, string fgTab)
+        private void Apply(List<Session> list, string fgTab, string fgProc)
         {
             foreach (var s in list)
             {
+                if (s.DemoLines != null) continue; // demo sessions are fixed pictures: no seen/snooze state, nothing written to state.json
                 s.Pinned = _state.Pinned.Contains(s.Key);
-                bool terminalLike = s.Jump == JumpKind.Terminal;
+                // "完成未看" = it went quiet while you were looking elsewhere. A terminal counts as looked-at while its tab is in
+                // front; Antigravity and Cursor keep no read receipt, so theirs count while the app's window is in front.
+                bool appLike = s.Jump == JumpKind.AppWindow;
+                bool tracksUnseen = s.Jump == JumpKind.Terminal || appLike;
                 if (fgTab != null && s.ConsoleTitle == fgTab && list.Count(x => x.ConsoleTitle == fgTab) == 1) _state.MarkSeen(s);
-                if (terminalLike && s.Status == Status.Idle && _state.IsUnseen(s)) { s.Status = Status.Needs; s.Badge = "完成未看"; }
-                if (!terminalLike) _state.IsUnseen(s); // keep a baseline for every key
+                if (appLike && fgProc != null && string.Equals(fgProc, s.App, StringComparison.OrdinalIgnoreCase)) _state.MarkSeen(s);
+                if (tracksUnseen && s.Status == Status.Idle && _state.IsUnseen(s)) { s.Status = Status.Needs; s.Badge = "完成未看"; }
+                if (!tracksUnseen) _state.IsUnseen(s); // keep a baseline for every key
                 if (s.Status == Status.Needs && _state.IsSnoozed(s.Key)) { s.Status = Status.Idle; s.Badge = null; s.Sub = "稍后提醒中 · " + s.Sub; }
             }
             _sessions = list;
@@ -115,7 +121,7 @@ namespace AgentTray
                 if (fresh != null && !(_flyout.IsVisible && _flyout.IsActive))
                 {
                     _balloonKey = fresh.Key;
-                    string who = fresh.Source == Source.Grok ? "Grok Bot" : fresh.Source.ToString();
+                    string who = Sources.App(fresh.Source);
                     string head = $"{fresh.Title} · {who} · {fresh.Badge}";
                     if (head.Length > 60) head = head.Substring(0, 59) + "…";
                     // body = the agent's latest reply; reading the transcript tail can take a moment, so do it off the UI thread

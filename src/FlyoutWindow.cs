@@ -225,23 +225,26 @@ namespace AgentTray
             stack.Children.Add(box);
 
             var chips = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = false };
-            foreach (var src in new[] { Source.Claude, Source.Codex, Source.Grok })
+            // only the tools that actually have sessions on this machine get a chip
+            var present = Sources.All.Where(x => _off.Count > 0 && !_off.Contains(x) || All.Any(a => a.Source == x) || Sources.Older(x) > 0).ToList();
+            bool tight = present.Count > 3; // five named chips do not fit beside the view switch: show icons, name only the selected one
+            foreach (var src in present)
             {
                 // single-select: click = only this source; click the selected one again = all sources
                 bool only = _off.Count > 0 && !_off.Contains(src);
                 bool dim = _off.Contains(src);
                 var sp = new StackPanel { Orientation = Orientation.Horizontal };
                 var m = Mark(src, 18); m.Opacity = dim ? 0.45 : 1; sp.Children.Add(m);
-                var tl = T(" " + (src == Source.Grok ? "Grok" : src.ToString()), 12, dim ? B("#8F8F8F") : Text1, only ? FontWeights.SemiBold : FontWeights.Normal);
-                sp.Children.Add(tl);
+                var tl = T(" " + Sources.Name(src), 12, dim ? B("#8F8F8F") : Text1, only ? FontWeights.SemiBold : FontWeights.Normal);
+                if (!tight || only) sp.Children.Add(tl);
                 var chip = Clickable(sp, () =>
                 {
                     _off.Clear();
-                    if (!only) foreach (var other in new[] { Source.Claude, Source.Codex, Source.Grok }) if (other != src) _off.Add(other);
+                    if (!only) foreach (var other in Sources.All) if (other != src) _off.Add(other);
                     Refresh(true);
                 }, only ? B("#333333") : Brushes.Transparent, only ? Accent : B("#4A4A4A"));
-                chip.ToolTip = only ? "再点一次显示全部" : $"只看 {(src == Source.Grok ? "Grok" : src.ToString())}";
-                chip.CornerRadius = new CornerRadius(14); chip.Padding = new Thickness(5, 4, 10, 4); chip.Margin = new Thickness(0, 0, 6, 0);
+                chip.ToolTip = only ? "再点一次显示全部" : $"只看 {Sources.App(src)}";
+                chip.CornerRadius = new CornerRadius(14); chip.Padding = tight && !only ? new Thickness(5, 4, 5, 4) : new Thickness(5, 4, 10, 4); chip.Margin = new Thickness(0, 0, 6, 0);
                 DockPanel.SetDock(chip, Dock.Left);
                 chips.Children.Add(chip);
             }
@@ -326,16 +329,20 @@ namespace AgentTray
             var visible = All.Where(Matches).ToList();
             if (_tray.State.View == "source")
             {
-                foreach (var (src, label, rule) in new[] { (Source.Claude, "Claude", _showOlder ? "运行中 + 最近 7 天" : "运行中 + 最近 24 小时"), (Source.Codex, "Codex", _showOlder ? "最近 7 天" : "最近 24 小时活跃"), (Source.Grok, "Grok Bot", _showOlder ? "全部" : "最近 24 小时活跃") })
+                foreach (var src in Sources.All)
                 {
                     if (_off.Contains(src)) continue;
+                    string label = Sources.App(src);
+                    string rule = src == Source.Claude ? (_showOlder ? "运行中 + 最近 7 天" : "运行中 + 最近 24 小时")
+                        : src == Source.Grok ? (_showOlder ? "全部" : "最近 24 小时活跃")
+                        : (_showOlder ? "最近 7 天" : "最近 24 小时活跃");
                     var items = Order(visible.Where(s => s.Source == src)).ToList();
-                    int older = src == Source.Claude ? ClaudeCollector.OlderCount : src == Source.Codex ? CodexCollector.OlderCount : src == Source.Grok ? GrokCollector.OlderCount : 0;
+                    int older = Sources.Older(src);
                     if (items.Count == 0 && older == 0) continue;
                     _list.Children.Add(SectionHeader(label, Text1, items.Count, rule));
                     foreach (var s in items) AddRow(s, false);
                     if (!_showOlder && older > 0 && _search.Text.Length == 0)
-                        _list.Children.Add(MoreRow(src == Source.Claude ? $"更早关闭的 {older} 个会话 · Ctrl+H 显示" : src == Source.Codex ? $"更早的 {older} 个对话 · Ctrl+H 显示" : $"另有 {older} 个 bot 超过 24 小时没动 · Ctrl+H 显示"));
+                        _list.Children.Add(MoreRow(src == Source.Claude ? $"更早关闭的 {older} 个会话 · Ctrl+H 显示" : src == Source.Grok ? $"另有 {older} 个 bot 超过 24 小时没动 · Ctrl+H 显示" : $"更早的 {older} 个对话 · Ctrl+H 显示"));
                 }
             }
             else
@@ -445,7 +452,7 @@ namespace AgentTray
             var ago = T(Fmt.Ago(s.LastActivityUtc), 12, Text3); DockPanel.SetDock(ago, Dock.Right); dp.Children.Add(ago);
             var g = Glyph(Status.Working); g.Margin = new Thickness(0, 0, 10, 0); g.VerticalAlignment = VerticalAlignment.Center; dp.Children.Add(g);
             dp.Children.Add(T(s.Title, 12, Text1, FontWeights.SemiBold));
-            var meta = T("  " + (s.Source == Source.Grok ? "Grok" : s.Source.ToString()) + " · " + Fmt.ShortPath(s.Cwd), 12, B("#A8A8A8")); meta.TextTrimming = TextTrimming.CharacterEllipsis;
+            var meta = T("  " + Sources.Name(s.Source) + (string.IsNullOrEmpty(s.Cwd) ? "" : " · " + Fmt.ShortPath(s.Cwd)), 12, B("#A8A8A8")); meta.TextTrimming = TextTrimming.CharacterEllipsis;
             dp.Children.Add(meta);
             var wrap = new Border { CornerRadius = new CornerRadius(6), Child = dp, Cursor = Cursors.Hand, Background = sel ? RowSel : Brushes.Transparent, BorderBrush = sel ? RowSelLine : Brushes.Transparent, BorderThickness = new Thickness(1) };
             wrap.MouseLeftButtonUp += (o, e) => _tray.DoJump(s);
@@ -759,6 +766,8 @@ namespace AgentTray
             {
                 Source.Claude => ("C", "#D97757", "#1A1A1A", "#D97757"),
                 Source.Codex => ("Cx", "#E6E6E6", "#111111", "#E6E6E6"),
+                Source.Antigravity => ("A", "#3B7DED", "#FFFFFF", "#3B7DED"),
+                Source.Cursor => ("Cu", "#2E2E2E", "#F2F2F2", "#9A9A9A"),
                 _ => ("G", "#000000", "#FFFFFF", "#5A5A5A"),
             };
             var t = T(text, size > 20 ? 11 : 9, B(fg), FontWeights.Bold);

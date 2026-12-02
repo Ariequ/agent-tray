@@ -27,11 +27,51 @@ namespace AgentTray
                     case JumpKind.GrokApp:
                         Native.OpenKeepingMaximized("Grok Bot", () => OpenUrl("grokbot://app/v1/agent?id=" + Uri.EscapeDataString(s.ProviderId)));
                         return null;
+                    case JumpKind.AppWindow:
+                        return OpenAppWindow(s);
                     default:
                         return ResumeInNewTab(s);
                 }
             }
             catch (Exception e) { return e.Message; }
+        }
+
+        /// <summary>
+        /// Antigravity and Cursor have no link that opens one given conversation, so the jump lands on the right window.
+        /// Cursor (and the Antigravity IDE) are VS Code builds: starting the exe with a folder focuses the window that has
+        /// that folder open, or opens it. Without a folder, the app's existing window is brought forward as it is.
+        /// </summary>
+        private static string OpenAppWindow(Session s)
+        {
+            IntPtr win = Native.MainWindowOf(s.App);
+            bool folder = s.OpenFolder && !string.IsNullOrEmpty(s.Cwd) && System.IO.Directory.Exists(s.Cwd);
+            if (!folder && win != IntPtr.Zero) { Native.BringToFront(win); return null; }
+            string exe = AppExe(s.App);
+            if (exe == null) return $"没找到 {s.App}，它可能没有安装";
+            Native.OpenKeepingMaximized(s.App, () =>
+            {
+                var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
+                if (folder) psi.ArgumentList.Add(s.Cwd);
+                Process.Start(psi)?.Dispose();
+            });
+            return null;
+        }
+
+        private static string AppExe(string app)
+        {
+            try
+            {
+                foreach (var p in Process.GetProcessesByName(app))
+                    using (p) { try { string f = p.MainModule?.FileName; if (!string.IsNullOrEmpty(f)) return f; } catch { } }
+            }
+            catch { }
+            string programs = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+            foreach (string dir in new[] { app, app.ToLowerInvariant() })
+            {
+                string f = System.IO.Path.Combine(programs, dir, app + ".exe");
+                if (System.IO.File.Exists(f)) return f;
+            }
+            return null;
         }
 
         private static bool IsAgentAlive(int pid)
@@ -161,6 +201,7 @@ namespace AgentTray
                 if (s.Source == Source.Claude && s.TranscriptPath != null) LoadClaude(s.TranscriptPath, list);
                 else if (s.Source == Source.Codex && s.TranscriptPath != null) LoadCodex(s.TranscriptPath, list);
                 else if (s.Source == Source.Grok) LoadGrok(s, list);
+                else if (s.Source == Source.Antigravity) AntigravityCollector.LoadPreview(s, list);
             }
             catch { }
             return list.Skip(Math.Max(0, list.Count - max)).ToList();
