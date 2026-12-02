@@ -1,0 +1,162 @@
+# Agent Tray
+
+**一眼看出哪个 AI 会话在等你。** Windows 托盘小工具，汇总本机 Claude Code、Codex（桌面版和 CLI）、Grok Bot 的会话闲忙，一键跳到对应的终端标签页或对话。
+
+![演示](docs/demo.gif)
+
+完整演示视频：[docs/agent-tray-demo.mp4](docs/agent-tray-demo.mp4)
+
+[English](#english)
+
+## 为什么做这个
+
+同时开着五个 Claude 终端、几个 Codex 对话、几个 Grok bot 时：
+
+- **等你确认的，没人看见**：权限提示停在某个标签页里，一等就是半小时。
+- **做完了，也没人知道**：只能一个个标签页翻过去看。
+- **关掉的，找不回来**：会话 ID 记不住，想接着聊得去翻记录。
+
+## 能做什么
+
+| | |
+|---|---|
+| 托盘图标就是状态灯 | 橙色数字：N 个会话需要你；蓝色转圈：有会话在干活；灰圈：全部空闲 |
+| 简要面板（单击托盘） | 只列「需要你」的会话：等待确认、完成未看、Codex 有新回复、Grok 有未读 |
+| 一键跳转 | Claude / Codex CLI：切到 Windows Terminal 里对应的那个标签页；Codex 桌面版：打开那条对话；Grok Bot：切到那个 bot |
+| 关掉的会话也能接着用 | 终端已经关了，点「跳转」自动在新标签页 `claude --resume` / `codex resume` |
+| 展开面板 | 搜索；按状态 / 按来源分组；只看某一个来源；Claude 已关闭的会话和 Codex、Grok 默认只列最近 24 小时的，Ctrl+H 看更早的 |
+| 预览 | 不切过去，先看最近几轮对话说到哪了 |
+| 完成通知 | 会话变成「需要你」时弹系统通知，正文带上它最新的回复；点通知直接跳过去 |
+| 稍后提醒 / 置顶 / 暂停通知 | 10 分钟后再提醒；常用会话置顶；暂停通知 1 小时或到明早 |
+
+<p>
+<img src="docs/images/compact.png" width="300" alt="简要面板">
+<img src="docs/images/expanded.png" width="300" alt="展开面板">
+<img src="docs/images/preview.png" width="300" alt="预览">
+</p>
+
+截图和视频里都是虚构的演示数据（见下文 `AGENTTRAY_DEMO`）。
+
+## 安装
+
+### 让你的 AI 编码助手来装（推荐）
+
+把这句话发给 Claude Code、Codex 或其他能执行命令的 AI 助手：
+
+> 按 https://github.com/Ariequ/agent-tray 的 README 里「给 AI 的安装步骤」帮我装上 Agent Tray。
+
+### 给 AI 的安装步骤
+
+> 这一节是写给 AI 助手看的。请按顺序执行，每一步都检查结果；任何一步失败就停下来，把命令输出原样告诉用户，不要跳过或猜测。
+
+1. **确认环境**：必须是 Windows 10 或 11（x64）。在 PowerShell 里运行 `[Environment]::OSVersion.Version`，主版本号应为 10。不是 Windows 就告诉用户本工具只支持 Windows，然后停止。
+2. **确认 .NET 8 SDK**：运行 `dotnet --list-sdks`，输出里要有 `8.0.x`。没有的话运行 `winget install --id Microsoft.DotNet.SDK.8 -e`。装完后**新开一个终端**再检查一次，因为 PATH 要在新终端里才生效。
+3. **拿源码**：选一个用户认可的目录（默认 `%USERPROFILE%\tools`），运行 `git clone https://github.com/Ariequ/agent-tray.git`，然后进入 `agent-tray` 目录。
+4. **编译**：运行 `dotnet build -c Release`。结尾应该是「已成功生成 / Build succeeded」，0 个错误。产物是 `bin\Release\net8.0-windows\AgentTray.exe`。
+5. **先自检再启动**：运行 `bin\Release\net8.0-windows\AgentTray.exe --dump "$env:TEMP\agenttray-dump.txt" --preview`，然后读这个文件：
+   - `# procs` 下列出本机正在运行的 `claude.exe` / `codex.exe`；
+   - `# sessions` 下每行一个会话，格式是 `[来源] 状态 '标题' | 副标题 | ...`。
+   用户本机装了哪些工具，就应该看到哪些来源。某个来源一条都没有，先确认用户确实在用它（数据位置见下文「数据从哪来」），再向用户说明。
+6. **启动**：运行 `Start-Process bin\Release\net8.0-windows\AgentTray.exe`。任务栏右下角会出现托盘图标（可能被收在 `^` 里）。这一步之后，请用户自己单击托盘图标确认面板能打开，因为 AI 看不到用户的屏幕。
+7. **开机启动（先问用户）**：用户同意后，让用户右键托盘图标，勾选「开机启动」。它写的是 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `AgentTray`。
+8. **告诉用户**：
+   - 单击托盘：打开 / 关闭面板；双击托盘或按 `Ctrl+Alt+J`：跳到等得最久的那个会话；`Ctrl+Alt+A`：打开展开面板。
+   - `Ctrl+Alt+A` 和 QQ 截图的默认热键冲突。被占用时热键会注册失败，按了没反应，单击托盘照样能用。
+   - 本工具只读本地文件，不联网，不修改 Claude / Codex / Grok 的任何配置，不安装 hook。
+
+**更新**：在源码目录 `git pull`；右键托盘选「退出」，再 `dotnet build -c Release`（运行中的 exe 会被锁住，没法覆盖）；最后重新启动。
+
+**卸载**：右键托盘选「退出」；有开机启动就先取消勾选；删掉源码目录；用户数据在 `%APPDATA%\AgentTray`，删掉即可。
+
+### 手动安装
+
+需要 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)：
+
+```powershell
+git clone https://github.com/Ariequ/agent-tray.git
+cd agent-tray
+dotnet build -c Release
+Start-Process bin\Release\net8.0-windows\AgentTray.exe
+```
+
+## 快捷键
+
+| 范围 | 按键 | 作用 |
+|---|---|---|
+| 全局 | `Ctrl+Alt+A` | 打开 / 关闭展开面板 |
+| 全局 | `Ctrl+Alt+J` | 跳到等得最久的「需要你」会话 |
+| 面板 | `↑` `↓` / `Enter` | 选择 / 跳转 |
+| 面板 | `Shift+Enter`（简要面板也可用 `Space`） | 预览最近对话 |
+| 面板 | `Tab` | 简要 ⇄ 展开 |
+| 面板 | `Ctrl+S` | 10 分钟后再提醒 |
+| 面板 | `Ctrl+M` / `Ctrl+Shift+M` | 标为已看 / 全部标为已看 |
+| 面板 | `Ctrl+C` | 复制 resume 命令 |
+| 面板 | `Ctrl+P` | 置顶 / 取消置顶 |
+| 面板 | `Ctrl+E` | 打开项目目录 |
+| 面板 | `Ctrl+H` | 显示更早的会话 |
+| 面板 | `Ctrl+G` | 按状态 ⇄ 按来源分组 |
+| 面板 | `Alt+1` `Alt+2` `Alt+3` | 只看 需要你 / 工作中 / 空闲 |
+| 面板 | `Esc` | 返回 / 关闭 |
+
+行上右键还有：复制会话 ID、用 VS Code 打开、结束进程（会二次确认）。
+
+## 数据从哪来
+
+全部是读本机文件和进程信息，每 2 秒一轮，大约 50–200 毫秒。
+
+| 来源 | 读什么 | 闲忙怎么判断 | 怎么跳转 |
+|---|---|---|---|
+| Claude Code | 正在运行的 `claude.exe`（工作目录、命令行、控制台标题）；`~/.claude/projects/*/*.jsonl` | 控制台标题前缀：转圈字符 = 工作中，`✳` = 空闲。空闲且最后一条是还没结果的工具调用 = 等待确认 | 临时改控制台标题做标记，用 UI Automation 找到 Windows Terminal 里对应的标签页并选中 |
+| Codex 桌面版 / CLI | `~/.codex/state_5.sqlite`（只读打开）和 rollout 文件 | rollout 最后一个事件是 `task_started` = 工作中；桌面版有未读回合 = 有新回复 | 桌面版用 `codex://threads/<id>`；CLI 切标签页或 `codex resume` |
+| Grok Bot | `%APPDATA%\Grok Bot\sand-client-persistence\*.blob` 里的 bot 列表和对话记录 | bot 有未读 = 需要你 | `grokbot://app/v1/agent?id=<id>` |
+
+- 自动化会话会被排除：`claude -p` 写出的会话记录 `entrypoint` 是 `sdk-cli`，不会出现在列表里。
+- 「完成未看」：终端会话从工作中变成空闲、而你还没切到那个标签页看过，就算一次。
+- 不读任何凭据文件。用户状态（已看、稍后提醒、置顶）存在 `%APPDATA%\AgentTray\state.json`。
+
+## 已知限制
+
+- 只支持 Windows；界面只有中文。
+- 跳到具体标签页只支持 Windows Terminal。VS Code 终端、conhost 只能把所在窗口提到前台。
+- 「等待确认」是按会话记录推断的，没有接 Claude Code 的 hook，偶尔会误判。
+- Codex 桌面版被链接唤起时，会把最小化前是最大化的窗口还原成普通大小，本工具在跳转前会先帮它恢复成最大化。
+
+## 开发
+
+```powershell
+dotnet build -c Release
+# 打印采集结果和每个会话的预览、通知正文，不启动界面
+bin\Release\net8.0-windows\AgentTray.exe --dump out.txt --preview
+# 演示模式：所有数据换成虚构会话，截图、录屏不会泄露真实内容
+$env:AGENTTRAY_DEMO = "1"
+# 把面板各状态渲染成 PNG 后退出（AGENTTRAY_SNAP_SCALE=2 出 2 倍图）
+$env:AGENTTRAY_SNAP = "$PWD\snap"; bin\Release\net8.0-windows\AgentTray.exe
+# 走真实的跳转逻辑
+bin\Release\net8.0-windows\AgentTray.exe --jump codex <thread-id>
+```
+
+崩溃日志：`%APPDATA%\AgentTray\crash.log`。
+
+演示视频在 `video/` 目录：`demo.html` 里的 `render(t)` 只依赖时间 t，`render.py` 用 Playwright 逐帧截图再用 ffmpeg 合成。
+
+```powershell
+pip install playwright pillow
+python video/render.py sheet sheet.png 2 10 30   # 抽几帧拼成联系表
+python video/render.py frames demo.mp4 30        # 出完整视频（需要 ffmpeg 和 Edge）
+```
+
+## English
+
+**Agent Tray** is a tiny Windows tray app that shows which of your local AI coding sessions need you — Claude Code (in Windows Terminal), Codex (desktop app and CLI) and Grok Bot — and jumps straight to the right terminal tab or conversation.
+
+- Tray icon as a status light: orange count = sessions waiting for you, blue spinner = working, gray ring = all idle.
+- One click jumps to the exact Windows Terminal tab (via a temporary console-title marker + UI Automation), Codex thread (`codex://`) or Grok bot (`grokbot://`). Closed sessions are resumed in a new tab automatically.
+- Notifications include the agent's latest reply.
+- Read-only: it only reads local files and process info, never touches the network, configs or hooks.
+- UI is Chinese only for now.
+
+**Install with your AI assistant:** ask it to *"install Agent Tray following the AI install steps in the README of https://github.com/Ariequ/agent-tray"*. Manually: install the .NET 8 SDK, then `git clone`, `dotnet build -c Release`, and run `bin\Release\net8.0-windows\AgentTray.exe`.
+
+## License
+
+[MIT](LICENSE)

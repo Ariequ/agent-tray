@@ -1,0 +1,273 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Windows.Automation;
+
+namespace AgentTray
+{
+    internal static class Jumper
+    {
+        public static string Jump(Session s)
+        {
+            if (s.DemoLines != null) return "演示模式：不会真的跳转";
+            try
+            {
+                switch (s.Jump)
+                {
+                    case JumpKind.Terminal:
+                        // terminal closed (or pid reused by something else) → resume the session in a new tab
+                        return IsAgentAlive(s.Pid) && JumpToTerminal(s.Pid) ? null : ResumeInNewTab(s);
+                    case JumpKind.CodexDesktop:
+                        Native.OpenKeepingMaximized("ChatGPT", () => OpenUrl("codex://threads/" + s.ProviderId));
+                        return null;
+                    case JumpKind.GrokApp:
+                        Native.OpenKeepingMaximized("Grok Bot", () => OpenUrl("grokbot://app/v1/agent?id=" + Uri.EscapeDataString(s.ProviderId)));
+                        return null;
+                    default:
+                        return ResumeInNewTab(s);
+                }
+            }
+            catch (Exception e) { return e.Message; }
+        }
+
+        private static bool IsAgentAlive(int pid)
+        {
+            if (pid <= 0) return false;
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                if (p.HasExited) return false;
+                string n = p.ProcessName.ToLowerInvariant();
+                return n == "claude" || n == "codex";
+            }
+            catch { return false; }
+        }
+
+        public static void OpenUrl(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+
+        private static string ResumeInNewTab(Session s)
+        {
+            if (string.IsNullOrEmpty(s.ResumeCommand)) return "这个会话没有可用的 resume 命令";
+            string inner = s.Source == Source.Claude ? $"claude --resume {s.ProviderId}" : $"codex resume {s.ProviderId}";
+            var psi = new ProcessStartInfo("wt.exe") { UseShellExecute = true };
+            psi.ArgumentList.Add("-w"); psi.ArgumentList.Add("0");
+            psi.ArgumentList.Add("nt"); psi.ArgumentList.Add("-d"); psi.ArgumentList.Add(string.IsNullOrEmpty(s.Cwd) ? "." : s.Cwd);
+            psi.ArgumentList.Add("--title"); psi.ArgumentList.Add(s.Title ?? "resume");
+            psi.ArgumentList.Add("cmd"); psi.ArgumentList.Add("/k"); psi.ArgumentList.Add(inner);
+            Process.Start(psi);
+            return null;
+        }
+
+        /// <summary>Temporarily retitles the process's console with a unique marker, finds that Windows Terminal tab through UI Automation, selects it and brings its window forward.</summary>
+        public static bool JumpToTerminal(int pid)
+        {
+            string marker = "AGENTTRAY-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            string original = Native.WithConsole(pid, () =>
+            {
+                var sb = new StringBuilder(1024);
+                Native.GetConsoleTitleW(sb, sb.Capacity);
+                Native.SetConsoleTitleW(marker);
+                return sb.ToString();
+            }, null);
+            if (original == null) return FocusAncestorWindow(pid);
+
+            AutomationElement tab = null, window = null;
+            try
+            {
+                for (int i = 0; i < 25 && tab == null; i++)
+                {
+                    Thread.Sleep(40);
+                    (tab, window) = FindTab(name => name.Contains(marker));
+                }
+            }
+            finally
+            {
+                Native.WithConsole(pid, () => Native.SetConsoleTitleW(original), false);
+            }
+            if (tab == null) return FocusAncestorWindow(pid);
+            try { ((SelectionItemPattern)tab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select(); } catch { }
+            Native.BringToFront(new IntPtr(window.Current.NativeWindowHandle));
+            return true;
+        }
+
+        private static (AutomationElement tab, AutomationElement window) FindTab(Func<string, bool> match)
+        {
+            var wc = new PropertyCondition(AutomationElement.ClassNameProperty, "CASCADIA_HOSTING_WINDOW_CLASS");
+            var tc = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
+            foreach (AutomationElement w in AutomationElement.RootElement.FindAll(TreeScope.Children, wc))
+                foreach (AutomationElement t in w.FindAll(TreeScope.Descendants, tc))
+                    if (match(t.Current.Name ?? "")) return (t, w);
+            return (null, null);
+        }
+
+        /// <summary>Name of the selected tab in the foreground Windows Terminal window, or null if WT is not in front.</summary>
+        public static string ForegroundTabName()
+        {
+            try
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                var w = AutomationElement.FromHandle(fg);
+                if (w == null || w.Current.ClassName != "CASCADIA_HOSTING_WINDOW_CLASS") return null;
+                var tc = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
+                foreach (AutomationElement t in w.FindAll(TreeScope.Descendants, tc))
+                {
+                    if (t.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object p) && ((SelectionItemPattern)p).Current.IsSelected)
+                        return t.Current.Name;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>Fallback for consoles not hosted in Windows Terminal (VS Code, conhost): bring the nearest ancestor with a window forward.</summary>
+        private static bool FocusAncestorWindow(int pid)
+        {
+            var byPid = Native.SnapshotProcesses().ToDictionary(p => p.Pid, p => p);
+            int cur = pid;
+            for (int i = 0; i < 10 && byPid.TryGetValue(cur, out var p); i++)
+            {
+                try
+                {
+                    var proc = Process.GetProcessById(cur);
+                    if (proc.MainWindowHandle != IntPtr.Zero) { Native.BringToFront(proc.MainWindowHandle); return true; }
+                }
+                catch { }
+                cur = p.ParentPid;
+            }
+            return false;
+        }
+    }
+
+    internal sealed class PreviewLine
+    {
+        public string Who;   // "你" / agent name / "工具"
+        public string Text;
+        public bool IsUser => Who == "你";
+        public bool IsTool => Who == "工具";
+    }
+
+    internal static class Preview
+    {
+        public static List<PreviewLine> Load(Session s, int max = 8)
+        {
+            if (s.DemoLines != null) return s.DemoLines.Count > max ? s.DemoLines.GetRange(s.DemoLines.Count - max, max) : new List<PreviewLine>(s.DemoLines);
+            var list = new List<PreviewLine>();
+            try
+            {
+                if (s.Source == Source.Claude && s.TranscriptPath != null) LoadClaude(s.TranscriptPath, list);
+                else if (s.Source == Source.Codex && s.TranscriptPath != null) LoadCodex(s.TranscriptPath, list);
+                else if (s.Source == Source.Grok) LoadGrok(s, list);
+            }
+            catch { }
+            return list.Skip(Math.Max(0, list.Count - max)).ToList();
+        }
+
+        private static string Clip(string t, int n = 400)
+        {
+            t = (t ?? "").Trim();
+            return t.Length > n ? t.Substring(0, n) + "…" : t;
+        }
+
+        private static void LoadClaude(string path, List<PreviewLine> list)
+        {
+            foreach (var line in Tail.Lines(path, 3 * 1024 * 1024))
+            {
+                var e = Tail.Parse(line);
+                if (e == null) continue;
+                string type = e.Value.Str("type");
+                if (type != "user" && type != "assistant") continue;
+                if (e.Value.TryGetProperty("isSidechain", out var sc) && sc.ValueKind == JsonValueKind.True) continue;
+                var content = e.Value.Obj("message")?.Obj("content");
+                if (content == null) continue;
+                if (content.Value.ValueKind == JsonValueKind.String) { Add(list, type == "user" ? "你" : "Claude", content.Value.GetString()); continue; }
+                if (content.Value.ValueKind != JsonValueKind.Array) continue;
+                foreach (var c in content.Value.EnumerateArray())
+                {
+                    string ct = c.Str("type");
+                    if (ct == "text") Add(list, type == "user" ? "你" : "Claude", c.Str("text"));
+                    else if (ct == "tool_use") Add(list, "工具", c.Str("name"));
+                }
+            }
+        }
+
+        private static void LoadCodex(string path, List<PreviewLine> list)
+        {
+            foreach (var line in Tail.Lines(path, 3 * 1024 * 1024))
+            {
+                if (!line.Contains("\"response_item\"")) continue;
+                var e = Tail.Parse(line);
+                var p = e?.Obj("payload");
+                if (p == null) continue;
+                string pt = p.Value.Str("type");
+                if (pt == "message")
+                {
+                    string role = p.Value.Str("role");
+                    if (role != "user" && role != "assistant") continue;
+                    var content = p.Value.Obj("content");
+                    if (content?.ValueKind != JsonValueKind.Array) continue;
+                    var sb = new StringBuilder();
+                    foreach (var c in content.Value.EnumerateArray()) sb.Append(c.Str("text"));
+                    string text = sb.ToString();
+                    if (role == "user" && (text.StartsWith("<") || text.StartsWith("# AGENTS.md"))) continue;
+                    if (role != "user") text = string.Join("\n", text.Split('\n').Where(l => !l.TrimStart().StartsWith("::"))).Trim();
+                    Add(list, role == "user" ? "你" : "Codex", text);
+                }
+                else if (pt == "function_call" || pt == "custom_tool_call") Add(list, "工具", p.Value.Str("name"));
+            }
+        }
+
+        private static void LoadGrok(Session s, List<PreviewLine> list)
+        {
+            string file = GrokCollector.FindFile("transcript.replicas." + s.ProviderId);
+            if (file != null)
+            {
+                using var fs = new System.IO.FileStream(file, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
+                using var doc = JsonDocument.Parse(fs);
+                var entries = doc.RootElement.GetProperty("value").GetProperty("entries");
+                int n = entries.GetArrayLength();
+                for (int i = Math.Max(0, n - 40); i < n; i++)
+                {
+                    var en = entries[i];
+                    string kind = en.Str("kind");
+                    if (kind == "send-message")
+                    {
+                        var m = en.Obj("message");
+                        if (m != null) Add(list, s.Title, ContentText(m.Value));
+                    }
+                    else if (kind == "message")
+                    {
+                        string role = en.Str("role");
+                        var from = en.Obj("fromAgent"); var to = en.Obj("toAgent");
+                        string who = role == "user" ? (from != null ? (from.Value.Str("name") ?? "bot") + " →" : "你")
+                                   : (to != null ? s.Title + " → " + (to.Value.Str("name") ?? "bot") : s.Title);
+                        Add(list, who, ContentText(en));
+                    }
+                }
+            }
+            if (list.Count == 0 && !string.IsNullOrWhiteSpace(s.PreviewFallback)) Add(list, s.Title, s.PreviewFallback);
+        }
+
+        private static string ContentText(JsonElement holder)
+        {
+            if (!holder.TryGetProperty("content", out var c)) return null;
+            if (c.ValueKind == JsonValueKind.String) return c.GetString();
+            if (c.ValueKind != JsonValueKind.Array) return null;
+            var sb = new StringBuilder();
+            foreach (var part in c.EnumerateArray())
+                if (part.ValueKind == JsonValueKind.String) sb.Append(part.GetString());
+                else if (part.ValueKind == JsonValueKind.Object) sb.Append(part.Str("text") ?? part.Str("content"));
+            return sb.ToString();
+        }
+
+        private static void Add(List<PreviewLine> list, string who, string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            if (who == "工具" && list.Count > 0 && list[^1].IsTool) { list[^1].Text += " · " + text; return; }
+            list.Add(new PreviewLine { Who = who, Text = Clip(text) });
+        }
+    }
+}

@@ -1,0 +1,7 @@
+bin/
+obj/
+*.user
+.vs/
+video/_frames/
+video/_sheet/
+snap/
