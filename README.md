@@ -1,6 +1,6 @@
 # Agent Tray
 
-**一眼看出哪个 AI 会话在等你。** Windows 托盘小工具，汇总本机 Claude Code、Codex（桌面版和 CLI）、Grok Bot、Antigravity、Cursor 的会话闲忙，一键跳到对应的终端标签页、对话或窗口。
+**一眼看出哪个 AI 会话在等你。** Windows 托盘小工具，汇总本机 Claude Code、Codex（桌面版和 CLI）、Grok Bot、Antigravity、Cursor 的会话闲忙，一键跳到对应的终端标签页、对话或窗口。Gemini 桌面应用的对话也列在里面，能一键打开（它的闲忙读不到）。
 
 ![演示](docs/demo.gif)
 
@@ -22,7 +22,7 @@
 |---|---|
 | 托盘图标就是状态灯 | 橙色数字：N 个会话需要你；蓝色转圈：有会话在干活；灰圈：全部空闲 |
 | 简要面板（单击托盘） | 只列「需要你」的会话：等待确认、完成未看、Codex 有新回复、Grok 有未读 |
-| 一键跳转 | Claude / Codex CLI：切到 Windows Terminal 里对应的那个标签页；Codex 桌面版：打开那条对话；Grok Bot：切到那个 bot；Antigravity：打开那条对话；Cursor：切到打开着那个项目的窗口 |
+| 一键跳转 | Claude / Codex CLI：切到 Windows Terminal 里对应的那个标签页；Codex 桌面版：打开那条对话；Grok Bot：切到那个 bot；Antigravity、Gemini：打开那条对话；Cursor：切到打开着那个项目的窗口 |
 | 关掉的会话也能接着用 | 终端已经关了，点「跳转」自动在新标签页 `claude --resume` / `codex resume` |
 | 展开面板 | 搜索；按状态 / 按来源分组；只看某一个来源（本机没有会话的工具不显示）；Claude 已关闭的会话和其他来源默认只列最近 24 小时的，Ctrl+H 看更早的 |
 | 预览 | 不切过去，先看最近几轮对话说到哪了 |
@@ -102,7 +102,7 @@ Start-Process bin\Release\net8.0-windows\AgentTray.exe
 
 ## 数据从哪来
 
-全部是读本机文件和进程信息，每 2 秒一轮，大约 50–200 毫秒。
+除了 Gemini 是读它窗口里的侧边栏，其余全部是读本机文件和进程信息，每 2 秒一轮，大约 50–200 毫秒。
 
 | 来源 | 读什么 | 闲忙怎么判断 | 怎么跳转 |
 |---|---|---|---|
@@ -111,11 +111,12 @@ Start-Process bin\Release\net8.0-windows\AgentTray.exe
 | Grok Bot | `%APPDATA%\Grok Bot\sand-client-persistence\*.blob` 里的 bot 列表和对话记录 | bot 有未读 = 需要你 | `grokbot://app/v1/agent?id=<id>` |
 | Antigravity（独立版和 IDE） | `~/.gemini/antigravity/conversation_summaries.db` 和 `~/.gemini/antigravity-ide/` 下的同名库（只读打开） | 对话状态是 `RUNNING` / `BUSY` = 工作中；运行中且最后一步在等批准 = 等待确认；子任务不单列，计入父对话 | 独立版：把窗口提到前台，再在侧边栏里找到这条对话的链接点开（UI Automation）；IDE 版：切到打开着那个项目的窗口 |
 | Cursor | `%APPDATA%\Cursor\User\globalStorage\state.vscdb` 的 `composerHeaders` 表（只读打开） | 正在生成回复 = 工作中；`hasBlockingPendingActions` = 等待确认；`hasUnreadMessages` = 有新回复 | 用项目目录启动 `Cursor.exe`，切到打开着这个项目的窗口 |
+| Gemini 桌面应用 | 它的对话存在 Google 账号里，本机没有文件可读。读的是它窗口侧边栏里的对话链接（UI Automation），标题和 ID 缓存到 `%APPDATA%\AgentTray\gemini.json` | 读不到，一律算空闲，也不会提醒 | 把窗口提到前台，再在侧边栏里找到这条对话的链接点开 |
 
 - 自动化会话会被排除：`claude -p` 写出的会话记录 `entrypoint` 是 `sdk-cli`，不会出现在列表里。
-- 「完成未看」：终端会话从工作中变成空闲、而你还没切到那个标签页看过，就算一次。Antigravity 和 Cursor 没有已读记录，按「它安静下来时，它的窗口不在前台」算。
+- 「完成未看」：终端会话从工作中变成空闲、而你还没切到那个标签页看过，就算一次。Antigravity 和 Cursor 没有已读记录，按「它安静下来时，它的窗口不在前台」算。Gemini 不参与，因为看不出它什么时候答完。
 - 托盘启动的程序（新标签页里 resume 的 `claude` / `codex`、各个桌面应用）会继承托盘的环境变量。托盘如果是从某个 AI 会话里启动的，会带着那个会话的私有变量：resume 出来的 Claude Code 看到 `CLAUDE_CODE_CHILD_SESSION` 会把自己当成子会话，不再保存对话记录。所以托盘启动时会丢掉继承来的环境，换成和从资源管理器启动一样的环境（只保留 `AGENTTRAY_*`）。
-- 不读任何凭据文件，也不读 Antigravity 守护进程的令牌和 Cursor 记录里的密钥字段。用户状态（已看、稍后提醒、置顶）存在 `%APPDATA%\AgentTray\state.json`。
+- 不读任何凭据文件，也不读 Antigravity 守护进程的令牌和 Cursor 记录里的密钥字段。也不碰 Gemini 的登录信息，不用你的账号去调 Google 的接口。用户状态（已看、稍后提醒、置顶）存在 `%APPDATA%\AgentTray\state.json`。
 
 ## 已知限制
 
@@ -125,6 +126,7 @@ Start-Process bin\Release\net8.0-windows\AgentTray.exe
 - Codex 桌面版被链接唤起时，会把最小化前是最大化的窗口还原成普通大小，本工具在跳转前会先帮它恢复成最大化。
 - Cursor 没有「打开某一条对话」的链接，跳转只能到打开着那个项目的窗口，到了之后要自己点开那条对话。它的对话正文是加密存的，预览只有它自己的一行摘要（改了哪些文件）。
 - Antigravity 也没有这种链接，所以是在它的侧边栏里按对话 ID 找到那一条再点开。侧边栏收起来了、或者那条对话没列在侧边栏里（归档了、折叠在别的项目下）时找不到，这时只会切到窗口，并弹一条提示。Antigravity 没开着时会先启动它，等界面出来再点，要多等几秒。
+- Gemini 桌面应用只有在窗口没被别的窗口盖住时才读得到侧边栏，所以列表是「上次看到的样子」：只在你用 Gemini 的时候刷新，从没在托盘运行期间打开过 Gemini 窗口就是空的。列的是侧边栏里显示出来的那些对话，最上面 5 条算最近的。没有闲忙，没有正文预览；时间只在本工具亲眼看到某条对话新出现或升到第一位时才有，否则留空。用 Gemini 期间每 5 秒读一次它的界面，会让它的无障碍支持保持开启。
 - Antigravity 和 Cursor 的「工作中」「等待确认」是按它们本地库里的字段判断的，作者机器上还没有在真实运行中的对话上验证过；判断不准请提 issue。
 
 ## 开发
@@ -137,7 +139,7 @@ bin\Release\net8.0-windows\AgentTray.exe --dump out.txt --preview
 $env:AGENTTRAY_DEMO = "1"
 # 把面板各状态渲染成 PNG 后退出（AGENTTRAY_SNAP_SCALE=2 出 2 倍图）
 $env:AGENTTRAY_SNAP = "$PWD\snap"; bin\Release\net8.0-windows\AgentTray.exe
-# 走真实的跳转逻辑（codex|grok <id>，cursor <项目目录>，antigravity <对话 id>）
+# 走真实的跳转逻辑（codex|grok <id>，cursor <项目目录>，antigravity|gemini <对话 id>）
 bin\Release\net8.0-windows\AgentTray.exe --jump codex <thread-id>
 # 列出托盘启动时丢掉了哪些继承来的环境变量（只写变量名）
 bin\Release\net8.0-windows\AgentTray.exe --env env.txt
@@ -161,6 +163,7 @@ python video/render.py frames demo.mp4 30        # 出完整视频（需要 ffmp
 
 - Tray icon as a status light: orange count = sessions waiting for you, blue spinner = working, gray ring = all idle.
 - One click jumps to the exact Windows Terminal tab (via a temporary console-title marker + UI Automation), Codex thread (`codex://`) or Grok bot (`grokbot://`). Closed sessions are resumed in a new tab automatically. Antigravity opens the conversation by invoking its sidebar link through UI Automation; Cursor jumps to the window that has the project open.
+- The Gemini desktop app keeps nothing on disk, so its conversations are read from its sidebar (UI Automation) whenever its window is on screen and cached. They can be opened with one click, but their busy/idle state is unknown.
 - Notifications include the agent's latest reply.
 - Read-only: it only reads local files and process info, never touches the network, configs or hooks.
 - Safe to start from inside an agent session: it drops the inherited environment at startup, so a resumed Claude Code does not mistake itself for a child session and stop saving its transcript.

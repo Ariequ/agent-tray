@@ -66,10 +66,10 @@ namespace AgentTray
             if (!s.OpensConversation) return null;
 
             // Reading another app's UI tree takes a second or more, so it runs off the caller's (UI) thread.
-            string app = s.App, id = s.ProviderId, title = s.Title, err = null;
+            string app = s.App, id = s.ProviderId, title = s.Title, marker = s.ConversationLinkMarker, err = null;
             var t = new Thread(() =>
             {
-                try { if (!ClickConversationLink(app, id, running ? 6000 : 30000)) err = $"已切到 {app}，但侧边栏里没找到「{title}」。它可能被折叠或归档了，请在 {app} 里手动打开。"; }
+                try { if (!ClickConversationLink(app, marker, id, running ? 6000 : 30000)) err = $"已切到 {app}，但侧边栏里没找到「{title}」。侧边栏可能收起了，或者这条对话被折叠、归档了，请在 {app} 里手动打开。"; }
                 catch (Exception e) { err = e.Message; }
                 if (err != null) late?.Invoke(err);
             }) { IsBackground = true };
@@ -81,16 +81,16 @@ namespace AgentTray
         }
 
         /// <summary>
-        /// Antigravity's sidebar lists each conversation as a link whose target ends in /c/&lt;conversation id&gt;. There is no
-        /// URL scheme route or command-line switch for "open this conversation", so the link is found and invoked through
-        /// UI Automation, the same way a terminal tab is selected. Chromium builds its accessibility tree on demand: the
+        /// Antigravity's sidebar lists each conversation as a link whose target ends in /c/&lt;conversation id&gt;, Gemini's in
+        /// /app/&lt;id&gt;. Neither has a URL scheme route or command-line switch for "open this conversation", so the link is
+        /// found and invoked through UI Automation, the same way a terminal tab is selected. Chromium builds its accessibility tree on demand: the
         /// first query returns only the window frame and the page shows up a second or two later, longer right after the
         /// app starts, hence the polling. Once conversation links are visible but ours is not among them, a short grace
         /// period covers a sidebar that is still filling in, then the search gives up.
         /// </summary>
-        private static bool ClickConversationLink(string app, string id, int timeoutMs)
+        private static bool ClickConversationLink(string app, string marker, string id, int timeoutMs)
         {
-            string tail = "/c/" + id;
+            string tail = marker + id;
             var links = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink);
             var sw = Stopwatch.StartNew();
             long listSeenAt = -1;
@@ -106,7 +106,7 @@ namespace AgentTray
                         {
                             if (!a.TryGetCurrentPattern(ValuePattern.Pattern, out object v)) continue;
                             string url = ((ValuePattern)v).Current.Value ?? "";
-                            if (url.Contains("/c/")) anyConversation = true;
+                            if (url.Contains(marker)) anyConversation = true;
                             if (!url.EndsWith(tail, StringComparison.OrdinalIgnoreCase)) continue;
                             ((InvokePattern)a.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
                             return true;
@@ -129,10 +129,11 @@ namespace AgentTray
                     using (p) { try { string f = p.MainModule?.FileName; if (!string.IsNullOrEmpty(f)) return f; } catch { } }
             }
             catch { }
-            string programs = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
-            foreach (string dir in new[] { app, app.ToLowerInvariant() })
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            // per-user installs: %LOCALAPPDATA%\Programs\<app> (Electron's default), Google's own apps under %LOCALAPPDATA%\Google
+            foreach (string dir in new[] { System.IO.Path.Combine("Programs", app), System.IO.Path.Combine("Programs", app.ToLowerInvariant()), System.IO.Path.Combine("Google", app) })
             {
-                string f = System.IO.Path.Combine(programs, dir, app + ".exe");
+                string f = System.IO.Path.Combine(local, dir, app + ".exe");
                 if (System.IO.File.Exists(f)) return f;
             }
             return null;

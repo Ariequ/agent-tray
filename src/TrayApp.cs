@@ -91,7 +91,8 @@ namespace AgentTray
                 s.Pinned = _state.Pinned.Contains(s.Key);
                 // "完成未看" = it went quiet while you were looking elsewhere. A terminal counts as looked-at while its tab is in
                 // front; Antigravity and Cursor keep no read receipt, so theirs count while the app's window is in front.
-                bool appLike = s.Jump == JumpKind.AppWindow;
+                // Gemini is left out: nothing tells us when its reply finished, so it never asks for attention.
+                bool appLike = s.Jump == JumpKind.AppWindow && s.Source != Source.Gemini;
                 bool tracksUnseen = s.Jump == JumpKind.Terminal || appLike;
                 if (fgTab != null && s.ConsoleTitle == fgTab && list.Count(x => x.ConsoleTitle == fgTab) == 1) _state.MarkSeen(s);
                 if (appLike && fgProc != null && string.Equals(fgProc, s.App, StringComparison.OrdinalIgnoreCase)) _state.MarkSeen(s);

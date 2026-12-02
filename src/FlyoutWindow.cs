@@ -335,6 +335,7 @@ namespace AgentTray
                     string label = Sources.App(src);
                     string rule = src == Source.Claude ? (_showOlder ? "运行中 + 最近 7 天" : "运行中 + 最近 24 小时")
                         : src == Source.Grok ? (_showOlder ? "全部" : "最近 24 小时活跃")
+                        : src == Source.Gemini ? (_showOlder ? "侧边栏里的全部" : $"侧边栏最上面 {GeminiCollector.ShownRecent} 条")
                         : (_showOlder ? "最近 7 天" : "最近 24 小时活跃");
                     var items = Order(visible.Where(s => s.Source == src)).ToList();
                     int older = Sources.Older(src);
@@ -768,6 +769,7 @@ namespace AgentTray
                 Source.Codex => ("Cx", "#E6E6E6", "#111111", "#E6E6E6"),
                 Source.Antigravity => ("A", "#3B7DED", "#FFFFFF", "#3B7DED"),
                 Source.Cursor => ("Cu", "#2E2E2E", "#F2F2F2", "#9A9A9A"),
+                Source.Gemini => ("Ge", "#241B4D", "#D6C8FF", "#8E75F0"),
                 _ => ("G", "#000000", "#FFFFFF", "#5A5A5A"),
             };
             var t = T(text, size > 20 ? 11 : 9, B(fg), FontWeights.Bold);

@@ -29,7 +29,7 @@ namespace AgentTray
             int dump = Array.IndexOf(args, "--dump");
             if (dump >= 0) return Dump(args.Length > dump + 1 ? args[dump + 1] : "agenttray-dump.txt", args.Contains("--preview"));
 
-            // debug: --jump codex|grok <id>, --jump cursor <folder or ->, --jump antigravity <conversation id or ->
+            // debug: --jump codex|grok <id>, --jump cursor <folder or ->, --jump antigravity|gemini <conversation id or ->
             // exercises the same jump path as the panel
             int jmp = Array.IndexOf(args, "--jump");
             if (jmp >= 0 && args.Length > jmp + 2)
@@ -37,6 +37,7 @@ namespace AgentTray
                 string kind = args[jmp + 1], arg = args[jmp + 2];
                 var s = kind == "cursor" ? new Session { Source = Source.Cursor, Jump = JumpKind.AppWindow, App = "Cursor", Cwd = arg == "-" ? "" : arg, OpenFolder = arg != "-" }
                     : kind == "antigravity" ? new Session { Source = Source.Antigravity, Jump = JumpKind.AppWindow, App = "Antigravity", ProviderId = arg == "-" ? null : arg, Title = arg }
+                    : kind == "gemini" ? new Session { Source = Source.Gemini, Jump = JumpKind.AppWindow, App = GeminiCollector.App, ProviderId = arg == "-" ? null : arg, Title = arg }
                     : new Session { ProviderId = arg, Jump = kind == "grok" ? JumpKind.GrokApp : JumpKind.CodexDesktop };
                 string err = Jumper.Jump(s);
                 if (err != null) Console.Error.WriteLine(err);
@@ -77,6 +78,7 @@ namespace AgentTray
             all.AddRange(GrokCollector.Collect());
             all.AddRange(AntigravityCollector.Collect());
             all.AddRange(CursorCollector.Collect());
+            all.AddRange(GeminiCollector.Collect());
             return all;
         }
 
@@ -95,8 +97,9 @@ namespace AgentTray
             Run("grok", GrokCollector.Collect);
             Run("antigravity", AntigravityCollector.Collect);
             Run("cursor", CursorCollector.Collect);
+            Run("gemini", GeminiCollector.Collect);
             sb.AppendLine($"# per collector, ms: {string.Join(", ", took)}");
-            sb.AppendLine($"# sessions ({sw.ElapsedMilliseconds} ms) claudeOlder={ClaudeCollector.OlderCount} codexOlder={CodexCollector.OlderCount} grokOlder={GrokCollector.OlderCount} agyOlder={AntigravityCollector.OlderCount} cursorOlder={CursorCollector.OlderCount}");
+            sb.AppendLine($"# sessions ({sw.ElapsedMilliseconds} ms) claudeOlder={ClaudeCollector.OlderCount} codexOlder={CodexCollector.OlderCount} grokOlder={GrokCollector.OlderCount} agyOlder={AntigravityCollector.OlderCount} cursorOlder={CursorCollector.OlderCount} geminiOlder={GeminiCollector.OlderCount}");
             foreach (var s in all.OrderBy(s => s.Source).ThenBy(s => s.Status))
             {
                 sb.AppendLine($"[{s.Source}] {s.Status} {(s.Recent ? "" : "(old) ")}'{s.Title}' | {s.Sub} | badge={s.Badge} | {Fmt.Ago(s.LastActivityUtc)} | pid={s.Pid} jump={s.Jump} id={s.ProviderId}");
