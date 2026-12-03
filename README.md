@@ -130,6 +130,20 @@ Start-Process bin\Release\net8.0-windows\AgentTray.exe
 - Gemini 桌面应用只有在窗口没被别的窗口盖住时才读得到侧边栏，所以列表是「上次看到的样子」：只在你用 Gemini 的时候刷新，从没在托盘运行期间打开过 Gemini 窗口就是空的。列的是侧边栏里显示出来的那些对话，最上面 5 条算最近的。没有闲忙，没有正文预览；时间只在本工具亲眼看到某条对话新出现或升到第一位时才有，否则留空。用 Gemini 期间每 5 秒读一次它的界面，会让它的无障碍支持保持开启。
 - Antigravity 和 Cursor 的「工作中」「等待确认」是按它们本地库里的字段判断的，作者机器上还没有在真实运行中的对话上验证过；判断不准请提 issue。
 
+## 把 Claude Code 会话迁到另一个目录
+
+会话开在了 A 目录，干的却是 B 目录的活，想让它以后都在 B 目录下：
+
+```powershell
+bin\Release\net8.0-windows\AgentTray.exe --move-session <会话 ID> <目标目录>
+```
+
+- Claude Code 把会话记录放在按「启动时的工作目录」命名的文件夹里（`~/.claude/projects/<目录名>/<会话 ID>.jsonl`），`/resume` 和 `claude --continue` 只列当前目录的那一个文件夹。迁移就是把记录和它旁边同名的附属目录挪到目标目录对应的文件夹，然后在目标目录的新标签页里 `claude --resume`。
+- 会话还开着时不会动它：进程活着就一直在往记录里追加，中途挪走会把记录劈成两半。命令会一直等到那个进程退出（最多等一天），所以可以先运行它，再去那个标签页里 `/exit`。会话 ID 在托盘面板里右键可以复制。
+- 目标位置已经有这个会话的记录时不覆盖。加 `--no-resume` 只挪不开。过程记在 `%APPDATA%\AgentTray\move.log`；等待之后才失败的会弹窗提示。
+- 跟着目录走而不是跟着会话走的东西不会搬：记忆（`memory/`）、`.claude/settings.local.json` 里的权限规则。想让新目录沿用原来的记忆，在目标目录的 `.claude/settings.local.json` 里把 `autoMemoryDirectory` 指到原来的记忆目录。
+- 这是本工具唯一会改动 Claude Code 文件的地方，而且只在你运行这条命令时发生；托盘本身仍然只读。
+
 ## 开发
 
 ```powershell
@@ -167,7 +181,8 @@ python video/render.py frames demo.mp4 30        # 出完整视频（需要 ffmp
 - A session is never opened twice. While it is still running, a jump only switches to it. Which session a Claude Code process has open is read from Claude Code's own `~/.claude/sessions/<pid>.json`, and a process counts as Claude by the file name it was started from, because Claude Code's auto-update renames the running `claude.exe`.
 - The Gemini desktop app keeps nothing on disk, so its conversations are read from its sidebar (UI Automation) whenever its window is on screen and cached. They can be opened with one click, but their busy/idle state is unknown.
 - Notifications include the agent's latest reply.
-- Read-only: it only reads local files and process info, never touches the network, configs or hooks.
+- Read-only: the tray only reads local files and process info, never touches the network, configs or hooks.
+- `AgentTray.exe --move-session <session id> <directory>` moves a Claude Code session to another working directory: it waits until the session is closed, moves its transcript into that directory's project folder and resumes it there in a new tab. This is the only thing that changes Claude Code's files, and only when you run it.
 - Safe to start from inside an agent session: it drops the inherited environment at startup, so a resumed Claude Code does not mistake itself for a child session and stop saving its transcript.
 - UI is Chinese only for now.
 

@@ -48,6 +48,22 @@ namespace AgentTray
                 return 0;
             }
 
+            // --move-session <session id> <directory> [--no-resume]: moves a Claude Code session to another working
+            // directory and resumes it there in a new tab. Waits, up to a day, for as long as the session is still open.
+            int mv = Array.IndexOf(args, "--move-session");
+            if (mv >= 0)
+            {
+                if (args.Length <= mv + 2) { Console.Error.WriteLine("用法：--move-session <会话 ID> <目标目录> [--no-resume]"); return 2; }
+                string err = SessionMover.Move(args[mv + 1], args[mv + 2], !args.Contains("--no-resume"), TimeSpan.FromHours(24), out bool waited);
+                if (err != null)
+                {
+                    Console.Error.WriteLine(err);
+                    // Whoever started a move that had to wait stopped watching long ago: its failure must not pass unseen.
+                    if (waited) System.Windows.Forms.MessageBox.Show(err, "Agent Tray · 迁移会话", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                }
+                return err == null ? 0 : 1;
+            }
+
             using var mutex = new Mutex(true, "AgentTray.SingleInstance", out bool first);
             if (!first) { TrayApp.SignalExisting(); return 0; }
             AppDomain.CurrentDomain.UnhandledException += (s, e) => LogCrash(e.ExceptionObject as Exception);

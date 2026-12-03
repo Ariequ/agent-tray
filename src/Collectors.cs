@@ -136,8 +136,11 @@ namespace AgentTray
             return e;
         }
 
-        /// <summary>The most recently started running terminal session of Claude that has this session open, 0 if none.</summary>
-        public static int LivePidOf(string sessionId)
+        /// <summary>
+        /// The most recently started running terminal session of Claude that has this session open, 0 if none.
+        /// With <paramref name="anyKind"/> a background worker that has it open counts as well.
+        /// </summary>
+        public static int LivePidOf(string sessionId, bool anyKind = false)
         {
             if (string.IsNullOrEmpty(sessionId)) return 0;
             int best = 0; DateTime bestStart = DateTime.MinValue;
@@ -149,7 +152,7 @@ namespace AgentTray
                     if (!int.TryParse(Path.GetFileNameWithoutExtension(f), out int pid) || !running.Contains(pid)) continue;
                     DateTime? start = Native.ProcessStart(pid);
                     var e = Of(pid, start);
-                    if (e == null || !e.Interactive || !string.Equals(e.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (e == null || (!anyKind && !e.Interactive) || !string.Equals(e.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)) continue;
                     if (best == 0 || (start ?? DateTime.MinValue) > bestStart) { best = pid; bestStart = start ?? DateTime.MinValue; }
                 }
             }
@@ -228,6 +231,11 @@ namespace AgentTray
                         if (sawEntry && facts.HasReply && facts.FirstPrompt != null && facts.Cwd != null) break;
                     }
                 }
+                // `claude --resume` only finds a transcript from the directory its folder is named after. The first records
+                // name another one when the session was moved to a different directory (see SessionMover) or was started
+                // with the shell somewhere below the project, so the folder decides.
+                if (facts.Cwd == null || !ProcessScan.NormPath(ProjectDirOf(facts.Cwd)).Equals(ProcessScan.NormPath(f.DirectoryName)))
+                    facts.Cwd = DirOfProjectFolder(f.Directory.Name) ?? facts.Cwd;
                 // tail: latest custom-title (/rename, -n) or ai-title
                 if (facts.Interactive)
                 {
@@ -306,7 +314,50 @@ namespace AgentTray
             return m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
         }
 
-        private static string ProjectDirOf(string cwd) => Path.Combine(ProjectsDir, Regex.Replace((cwd ?? "").TrimEnd('\\'), "[^A-Za-z0-9]", "-"));
+        private static string Sanitized(string s) => Regex.Replace(s ?? "", "[^A-Za-z0-9]", "-");
+
+        /// <summary>The folder Claude Code keeps the transcripts of sessions started in this directory in.</summary>
+        internal static string ProjectDirOf(string cwd) => Path.Combine(ProjectsDir, Sanitized((cwd ?? "").TrimEnd('\\')));
+
+        /// <summary>
+        /// The directory a project folder belongs to. Its name is the directory with every character outside A-Z a-z 0-9
+        /// turned into '-', which cannot be undone by itself, so the real directories are walked for one that turns into
+        /// the same name. Null when there is none (deleted, or on a drive that is not there).
+        /// </summary>
+        private static string DirOfProjectFolder(string folder)
+        {
+            if (folder.Length < 2 || !char.IsLetter(folder[0]) || folder[1] != '-') return null;   // "E:" → "E-"
+            string root = folder[0] + ":\\";
+            try { return Directory.Exists(root) ? Descend(root, folder.Substring(2), 0) : null; }
+            catch { return null; }
+        }
+
+        /// <summary><paramref name="rest"/> is what is left of the folder name: empty, or '-' (the backslash) and the next names.</summary>
+        private static string Descend(string dir, string rest, int depth)
+        {
+            if (rest.Length == 0) return dir;
+            if (depth > 32) return null;
+            List<string> subs;
+            try { subs = Directory.EnumerateDirectories(dir).ToList(); } catch { return null; }
+            foreach (string sub in subs)
+            {
+                string part = "-" + Sanitized(Path.GetFileName(sub));
+                if (!rest.StartsWith(part, StringComparison.OrdinalIgnoreCase)) continue;
+                string left = rest.Substring(part.Length);
+                if (left.Length != 0 && left[0] != '-') continue;
+                string hit = Descend(sub, left, depth + 1);
+                if (hit != null) return hit;
+            }
+            return null;
+        }
+
+        internal static FileInfo Transcript(string sessionId) => TranscriptOf(sessionId);
+
+        internal static string TitleOf(FileInfo transcript)
+        {
+            var facts = Facts(transcript);
+            return BestTitle(facts.Custom, facts, facts.Cwd ?? "");
+        }
 
         private static readonly Dictionary<string, string> PathById = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, DateTime> SearchedAt = new(StringComparer.OrdinalIgnoreCase);
