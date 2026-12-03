@@ -19,3 +19,15 @@ video/douyin/apps/
 demo/
 video/douyin/rec/
 __pycache__/
+video/douyin/v2/vo/
+video/douyin/v2/vo_takes/
+video/douyin/v2/build/
+video/douyin/v2/out/
+video/douyin/v2/rec/
+video/douyin/v2/_frames/
+video/douyin/v2/src/
+video/douyin/v2/_sheet/
+video/douyin/v2/*.log
+video/douyin/v2/timeline.js
+video/douyin/v2/vo_fix/
+video/douyin/v2/vo_takes_fix/
