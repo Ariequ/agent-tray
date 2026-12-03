@@ -31,3 +31,5 @@ video/douyin/v2/*.log
 video/douyin/v2/timeline.js
 video/douyin/v2/vo_fix/
 video/douyin/v2/vo_takes_fix/
+video/douyin/v2/vo_c02/
+video/douyin/v2/vo_takes_c02/
