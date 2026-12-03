@@ -116,6 +116,7 @@ Start-Process bin\Release\net8.0-windows\AgentTray.exe
 - 自动化会话会被排除：`claude -p` 写出的会话记录 `entrypoint` 是 `sdk-cli`，不会出现在列表里。
 - 同一个会话不会被开第二份。会话还开着时，「跳转」只会切过去；找不到它的窗口就提示，不会再 resume 一个。判断「还开着」有两处容易错，都处理了：进程和会话的对应关系读 Claude Code 自己的登记文件，不按目录和文件时间猜（同一目录开两个会话时会猜错）；进程是不是 Claude 按它启动时的文件名认，因为 Claude Code 自动更新时会把正在运行的 `claude.exe` 改名成 `claude.exe.old.<时间>.<pid>`。旧版 Claude Code 没有登记文件时才退回去猜。
 - 「完成未看」：终端会话从工作中变成空闲、而你还没切到那个标签页看过，就算一次。Antigravity 和 Cursor 没有已读记录，按「它安静下来时，它的窗口不在前台」算。Gemini 不参与，因为看不出它什么时候答完。
+- 你正看着的会话不弹通知。终端会话：它的标签页就是前台 Windows Terminal 窗口里选中的那一个时，什么通知都不弹；弹之前会给它的控制台标题挂一下临时标记来确认是哪个标签页，不只靠标题比对（两个会话同名、子进程共用控制台时，标题比对会认错）。桌面应用（Codex、Grok、Cursor、Antigravity）：它的窗口在前台时不弹「完成 / 有新回复」这类通知；「等待确认」照弹，因为看不出窗口里显示的是不是那条对话。每次弹或不弹都在 `%APPDATA%\AgentTray\notify.log` 里记一行（不含标题和正文），误弹了可以对着查。
 - 托盘启动的程序（新标签页里 resume 的 `claude` / `codex`、各个桌面应用）会继承托盘的环境变量。托盘如果是从某个 AI 会话里启动的，会带着那个会话的私有变量：resume 出来的 Claude Code 看到 `CLAUDE_CODE_CHILD_SESSION` 会把自己当成子会话，不再保存对话记录。所以托盘启动时会丢掉继承来的环境，换成和从资源管理器启动一样的环境（只保留 `AGENTTRAY_*`）。
 - 不读任何凭据文件，也不读 Antigravity 守护进程的令牌和 Cursor 记录里的密钥字段。也不碰 Gemini 的登录信息，不用你的账号去调 Google 的接口。用户状态（已看、稍后提醒、置顶）存在 `%APPDATA%\AgentTray\state.json`。
 
@@ -156,6 +157,8 @@ $env:AGENTTRAY_DEMO = "1"
 $env:AGENTTRAY_SNAP = "$PWD\snap"; bin\Release\net8.0-windows\AgentTray.exe
 # 走真实的跳转逻辑（codex|grok <id>，cursor <项目目录>，antigravity|gemini <对话 id>）
 bin\Release\net8.0-windows\AgentTray.exe --jump codex <thread-id>
+# 某个终端会话（按 claude / codex 的进程号）的标签页现在是不是在前台，也就是它的通知会不会被压下
+bin\Release\net8.0-windows\AgentTray.exe --front <pid>
 # 列出托盘启动时丢掉了哪些继承来的环境变量（只写变量名）
 bin\Release\net8.0-windows\AgentTray.exe --env env.txt
 ```
@@ -180,7 +183,7 @@ python video/render.py frames demo.mp4 30        # 出完整视频（需要 ffmp
 - One click jumps to the exact Windows Terminal tab (via a temporary console-title marker + UI Automation), Codex thread (`codex://`) or Grok bot (`grokbot://`). Closed sessions are resumed in a new tab automatically. Antigravity opens the conversation by invoking its sidebar link through UI Automation; Cursor jumps to the window that has the project open.
 - A session is never opened twice. While it is still running, a jump only switches to it. Which session a Claude Code process has open is read from Claude Code's own `~/.claude/sessions/<pid>.json`, and a process counts as Claude by the file name it was started from, because Claude Code's auto-update renames the running `claude.exe`.
 - The Gemini desktop app keeps nothing on disk, so its conversations are read from its sidebar (UI Automation) whenever its window is on screen and cached. They can be opened with one click, but their busy/idle state is unknown.
-- Notifications include the agent's latest reply.
+- Notifications include the agent's latest reply. None is shown for the session you are looking at: a terminal session whose tab is the selected one of the foreground Windows Terminal window, or, for completion notices, a desktop app whose window is in front.
 - Read-only: the tray only reads local files and process info, never touches the network, configs or hooks.
 - `AgentTray.exe --move-session <session id> <directory>` moves a Claude Code session to another working directory: it waits until the session is closed, moves its transcript into that directory's project folder and resumes it there in a new tab. This is the only thing that changes Claude Code's files, and only when you run it.
 - Safe to start from inside an agent session: it drops the inherited environment at startup, so a resumed Claude Code does not mistake itself for a child session and stop saving its transcript.

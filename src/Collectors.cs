@@ -70,11 +70,31 @@ namespace AgentTray
                 result.Add(new ProcInfo
                 {
                     Pid = p.Pid, Name = n, Cwd = cwd, Cmd = cmd,
-                    Title = Native.ConsoleTitle(p.Pid),
+                    Title = OwnTitle(p.Pid, Native.ConsoleTitle(p.Pid)),
                     StartUtc = Native.ProcessStart(p.Pid) ?? DateTime.UtcNow,
                 });
             }
+            lock (OwnTitles)
+                foreach (int gone in OwnTitles.Keys.Where(k => !byPid.ContainsKey(k)).ToList()) OwnTitles.Remove(gone);
             return result;
+        }
+
+        private static readonly Dictionary<int, string> OwnTitles = new();
+
+        /// <summary>
+        /// A jump, or the check whether a tab is in front, puts a marker in the console's title for a moment. That is not
+        /// the program's title: taken as one it would show up as the session's name and, having no spinner in it, make a
+        /// working session look finished. While the marker is on, the title the program last had stands.
+        /// </summary>
+        private static string OwnTitle(int pid, string title)
+        {
+            lock (OwnTitles)
+            {
+                if (title != null && title.StartsWith(Jumper.MarkerPrefix, StringComparison.Ordinal))
+                    return OwnTitles.TryGetValue(pid, out string last) ? last : null;
+                if (title != null) OwnTitles[pid] = title;
+                return title;
+            }
         }
 
         private static bool HasAncestor(Dictionary<int, Native.Proc> byPid, Native.Proc p, string name)

@@ -48,6 +48,18 @@ namespace AgentTray
                 return 0;
             }
 
+            // debug: --front <pid> prints whether that terminal's tab is the selected one of the foreground Windows Terminal
+            // window, which is what keeps a notification from being shown for it
+            int fr = Array.IndexOf(args, "--front");
+            if (fr >= 0 && args.Length > fr + 1)
+            {
+                int.TryParse(args[fr + 1], out int fp);
+                bool front = Jumper.TabInFront(fp);
+                bool found = Jumper.FindOwnTab(fp, out bool selected, out IntPtr window);
+                Console.Out.WriteLine($"in front: {front} | its tab: {(found ? $"found, selected in its window: {selected}, that window is the foreground one: {window == Native.GetForegroundWindow()}" : "not found")} | foreground: {Native.ForegroundProcessName()}");
+                return front ? 0 : 1;
+            }
+
             // --move-session <session id> <directory> [--no-resume]: moves a Claude Code session to another working
             // directory and resumes it there in a new tab. Waits, up to a day, for as long as the session is still open.
             int mv = Array.IndexOf(args, "--move-session");

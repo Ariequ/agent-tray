@@ -23,7 +23,8 @@ namespace AgentTray
         private int _animFrame;
         private List<Session> _sessions = new();
         private HashSet<string> _prevNeeds;
-        private string _balloonKey;
+        private string _balloonKey;       // the session the balloon on screen is about
+        private string _pendingBalloon;   // the latest one a balloon is being prepared for; an older one still in the works gives way
         private int _collecting;
         private readonly string _snapDir = Environment.GetEnvironmentVariable("AGENTTRAY_SNAP");
 
@@ -121,22 +122,53 @@ namespace AgentTray
                 var fresh = _sessions.Where(s => needs.Contains(s.Key) && !_prevNeeds.Contains(s.Key)).OrderByDescending(s => s.LastActivityUtc).FirstOrDefault();
                 if (fresh != null && !(_flyout.IsVisible && _flyout.IsActive))
                 {
-                    _balloonKey = fresh.Key;
-                    string who = Sources.App(fresh.Source);
-                    string head = $"{fresh.Title} · {who} · {fresh.Badge}";
+                    _pendingBalloon = fresh.Key;
+                    string who = Sources.App(fresh.Source), badge = fresh.Badge;
+                    string head = $"{fresh.Title} · {who} · {badge}";
                     if (head.Length > 60) head = head.Substring(0, 59) + "…";
                     // body = the agent's latest reply; reading the transcript tail can take a moment, so do it off the UI thread
                     Task.Run(() =>
                     {
-                        string body = LastReply(fresh);
+                        // Nothing to tell about a session that is on screen in front of the user. The poll already marks a
+                        // terminal as seen while its tab is in front, but it goes by tab names, which can miss; this asks
+                        // again, exactly. A desktop app only tells that its window is in front, not which conversation it
+                        // shows, so there a request for approval still gets through.
+                        bool inFront = Jumper.InFront(fresh, out bool exact);
+                        bool quiet = inFront && (exact || badge != "等待确认");
+                        LogNotice(fresh.Key, badge, quiet ? (exact ? "quiet: its tab is in front" : "quiet: its app window is in front") : "shown");
+                        string body = quiet ? null : LastReply(fresh);
                         _app.Dispatcher.BeginInvoke(() =>
                         {
-                            if (_balloonKey == fresh.Key) _icon.ShowBalloonTip(8000, head, body, Forms.ToolTipIcon.None);
+                            if (quiet)
+                            {
+                                // looked at: also off the icon and the list, on whichever copy of the session is current
+                                var now = _sessions.FirstOrDefault(x => x.Key == fresh.Key) ?? fresh;
+                                if (now.Badge == "完成未看") MarkSeen(now);
+                            }
+                            else if (_pendingBalloon == fresh.Key)
+                            {
+                                _balloonKey = fresh.Key;   // what a click on the balloon jumps to
+                                _icon.ShowBalloonTip(8000, head, body, Forms.ToolTipIcon.None);
+                            }
                         });
                     });
                 }
             }
             _prevNeeds = needs;
+        }
+
+        private static readonly string NoticeLog = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AgentTray", "notify.log");
+
+        /// <summary>One line per notification decided on, so a wrong one can be explained afterwards. No titles or message text.</summary>
+        private static void LogNotice(string key, string badge, string outcome)
+        {
+            try
+            {
+                var f = new System.IO.FileInfo(NoticeLog);
+                if (f.Exists && f.Length > 256 * 1024) f.Delete();
+                System.IO.File.AppendAllText(NoticeLog, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {key} {badge} | foreground: {Native.ForegroundProcessName()} | {outcome}\n");
+            }
+            catch { }
         }
 
         /// <summary>Latest non-user, non-tool message of the session, flattened and clipped for a toast.</summary>

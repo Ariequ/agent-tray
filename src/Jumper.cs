@@ -202,54 +202,123 @@ namespace AgentTray
             return null;
         }
 
+        /// <summary>What a console's title starts with while a <see cref="TitleMarker"/> is on it.</summary>
+        public const string MarkerPrefix = "AGENTTRAY-";
+
         /// <summary>
-        /// Temporarily retitles the process's console with a unique marker, finds that Windows Terminal tab through UI
-        /// Automation, selects it and brings its window forward. The program in the console can write its own title at any
-        /// moment (Claude Code does while it works), which wipes the marker, so the marker is put back every round until a
-        /// tab shows it. If no tab ever does (the tab was renamed by hand, say), the tab whose name is exactly the console's
-        /// own title is taken, provided there is only one such tab.
+        /// A unique marker in a console's title, there until disposed. Windows Terminal shows the console title as the tab
+        /// name, and that is the only link from a process to its tab. The program in the console can write its own title
+        /// at any moment, which wipes the marker, so <see cref="Put"/> is called again every round until a tab shows it.
         /// </summary>
-        public static bool JumpToTerminal(int pid)
+        private sealed class TitleMarker : IDisposable
         {
-            string marker = "AGENTTRAY-" + Guid.NewGuid().ToString("N").Substring(0, 8);
-            // Reads the title; if it is not the marker, remembers it as the real one and puts the marker on.
-            string real = null;
-            bool Mark() => Native.WithConsole(pid, () =>
+            public readonly string Text = MarkerPrefix + Guid.NewGuid().ToString("N").Substring(0, 8);
+            /// <summary>The title the program itself had set, as last seen.</summary>
+            public string Real { get; private set; }
+            private readonly int _pid;
+            public TitleMarker(int pid) { _pid = pid; }
+
+            /// <summary>Reads the title; if it is not the marker, remembers it as the real one and puts the marker on. False when the console cannot be reached.</summary>
+            public bool Put() => Native.WithConsole(_pid, () =>
+            {
+                string now = Read();
+                if (now != Text) { Real = now; Native.SetConsoleTitleW(Text); }
+                return true;
+            }, false);
+
+            /// <summary>Puts the real title back, unless the program has already written a newer one over the marker.</summary>
+            public void Dispose() => Native.WithConsole(_pid, () =>
+            {
+                if (Read() == Text) Native.SetConsoleTitleW(Real ?? "");
+                return true;
+            }, false);
+
+            private static string Read()
             {
                 var sb = new StringBuilder(1024);
                 Native.GetConsoleTitleW(sb, sb.Capacity);
-                string now = sb.ToString();
-                if (now != marker) { real = now; Native.SetConsoleTitleW(marker); }
-                return true;
-            }, false);
-            if (!Mark()) return FocusAncestorWindow(pid);
+                return sb.ToString();
+            }
+        }
 
+        /// <summary>
+        /// Marks the process's console, finds the Windows Terminal tab that shows the marker through UI Automation, selects
+        /// it and brings its window forward. If no tab ever shows it (the tab was renamed by hand, say), the tab whose name
+        /// is exactly the console's own title is taken, provided there is only one such tab.
+        /// </summary>
+        public static bool JumpToTerminal(int pid)
+        {
             AutomationElement tab = null, window = null;
-            try
+            string real;
+            using (var mark = new TitleMarker(pid))
             {
+                if (!mark.Put()) return FocusAncestorWindow(pid);
                 for (int i = 0; i < 30 && tab == null; i++)
                 {
                     Thread.Sleep(40);
-                    (tab, window) = FindTab(name => name.Contains(marker));
-                    if (tab == null) Mark();
+                    (tab, window) = FindTab(name => name.Contains(mark.Text));
+                    if (tab == null) mark.Put();
                 }
-            }
-            finally
-            {
-                // put the real title back, unless the program has already written a newer one over the marker
-                Native.WithConsole(pid, () =>
-                {
-                    var sb = new StringBuilder(1024);
-                    Native.GetConsoleTitleW(sb, sb.Capacity);
-                    if (sb.ToString() == marker) Native.SetConsoleTitleW(real ?? "");
-                    return true;
-                }, false);
+                real = mark.Real;
             }
             if (tab == null && !string.IsNullOrEmpty(real)) (tab, window) = FindTab(name => name == real, onlyIfUnique: true);
             if (tab == null) return FocusAncestorWindow(pid);
             try { ((SelectionItemPattern)tab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select(); } catch { }
             Native.BringToFront(new IntPtr(window.Current.NativeWindowHandle));
             return true;
+        }
+
+        /// <summary>
+        /// Is this session on screen in front of the user right now? A terminal session: its tab is the selected one of
+        /// the foreground Windows Terminal window, which is exact. A desktop app's session: that app's window is the
+        /// foreground window; which of its conversations it shows cannot be told, so <paramref name="exact"/> is false.
+        /// </summary>
+        public static bool InFront(Session s, out bool exact)
+        {
+            exact = s.Jump == JumpKind.Terminal;
+            try
+            {
+                if (exact) return s.Pid > 0 && TabInFront(s.Pid);
+                string app = s.Jump switch { JumpKind.CodexDesktop => "ChatGPT", JumpKind.GrokApp => "Grok Bot", JumpKind.AppWindow => s.App, _ => null };
+                return app != null && string.Equals(Native.ForegroundProcessName(), app, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// True when the process's console is the selected tab of the foreground Windows Terminal window. Comparing the
+        /// console title with the tab name is not enough to tell: two sessions can carry the same title, a child process
+        /// shares its parent's console and title, and a working session's title changes with every spinner frame. So the
+        /// console is marked for a moment, as for a jump. The marker is on a tab title for about a tenth of a second.
+        /// </summary>
+        public static bool TabInFront(int pid)
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            try { if (AutomationElement.FromHandle(fg)?.Current.ClassName != "CASCADIA_HOSTING_WINDOW_CLASS") return false; }
+            catch { return false; }
+            return FindOwnTab(pid, out bool selected, out IntPtr window) && selected && window == fg;
+        }
+
+        /// <summary>
+        /// Marks the process's console and looks for the tab that shows the marker: is it the selected tab of its
+        /// window, and which window is that. False when no tab shows it (not hosted in Windows Terminal, or the tab was
+        /// renamed by hand).
+        /// </summary>
+        public static bool FindOwnTab(int pid, out bool selected, out IntPtr window)
+        {
+            selected = false; window = IntPtr.Zero;
+            using var mark = new TitleMarker(pid);
+            if (!mark.Put()) return false;
+            for (int i = 0; i < 15; i++)
+            {
+                Thread.Sleep(40);
+                var (tab, w) = FindTab(name => name.Contains(mark.Text));
+                if (tab == null) { mark.Put(); continue; }
+                window = new IntPtr(w.Current.NativeWindowHandle);
+                selected = tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object p) && ((SelectionItemPattern)p).Current.IsSelected;
+                return true;
+            }
+            return false;
         }
 
         private static (AutomationElement tab, AutomationElement window) FindTab(Func<string, bool> match, bool onlyIfUnique = false)
