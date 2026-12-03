@@ -192,6 +192,23 @@ namespace AgentTray
             return best;
         }
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr h, StringBuilder sb, int n);
+
+        /// <summary>Top-level windows of one window class, by Win32 rather than UI Automation: asking UIA for the desktop's
+        /// children waits on every top-level window, and a single slow one there took 18 s.</summary>
+        public static List<IntPtr> WindowsOfClass(string cls)
+        {
+            var list = new List<IntPtr>();
+            var sb = new StringBuilder(256);
+            EnumWindows((h, l) =>
+            {
+                sb.Clear();
+                if (GetClassNameW(h, sb, sb.Capacity) > 0 && sb.ToString() == cls) list.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
         /// <summary>True if the window is maximized, or minimized but will restore to maximized.</summary>
         public static bool WantsMaximized(IntPtr h)
         {

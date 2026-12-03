@@ -249,7 +249,17 @@ namespace AgentTray
         public static bool JumpToTerminal(int pid)
         {
             AutomationElement tab = null, window = null;
-            string real;
+            // The tab named exactly like the console's title, when there is only one, is the quick way. Claude Code sets its
+            // title through an escape sequence, and Windows Terminal then no longer shows a title set from outside, so the
+            // marker below never appears on its tabs and only times out (about 18 s) before falling back to this.
+            string real = Native.WithConsole(pid, () => { var sb = new StringBuilder(1024); Native.GetConsoleTitleW(sb, sb.Capacity); return sb.ToString(); }, null);
+            if (!string.IsNullOrEmpty(real) && !real.StartsWith(MarkerPrefix)) (tab, window) = FindTab(name => name == real, onlyIfUnique: true);
+            if (tab != null)
+            {
+                try { ((SelectionItemPattern)tab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select(); } catch { }
+                Native.BringToFront(new IntPtr(window.Current.NativeWindowHandle));
+                return true;
+            }
             using (var mark = new TitleMarker(pid))
             {
                 if (!mark.Put()) return FocusAncestorWindow(pid);
@@ -323,10 +333,12 @@ namespace AgentTray
 
         private static (AutomationElement tab, AutomationElement window) FindTab(Func<string, bool> match, bool onlyIfUnique = false)
         {
-            var wc = new PropertyCondition(AutomationElement.ClassNameProperty, "CASCADIA_HOSTING_WINDOW_CLASS");
             var tc = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
             (AutomationElement, AutomationElement) found = (null, null);
-            foreach (AutomationElement w in AutomationElement.RootElement.FindAll(TreeScope.Children, wc))
+            foreach (IntPtr h in Native.WindowsOfClass("CASCADIA_HOSTING_WINDOW_CLASS"))
+            {
+                AutomationElement w;
+                try { w = AutomationElement.FromHandle(h); } catch { continue; }
                 foreach (AutomationElement t in w.FindAll(TreeScope.Descendants, tc))
                 {
                     if (!match(t.Current.Name ?? "")) continue;
@@ -334,6 +346,7 @@ namespace AgentTray
                     if (found.Item1 != null) return (null, null);   // two tabs carry this name: cannot tell which one is ours
                     found = (t, w);
                 }
+            }
             return found;
         }
 
