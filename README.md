@@ -155,6 +155,8 @@ bin\Release\net8.0-windows\AgentTray.exe --dump out.txt --preview
 $env:AGENTTRAY_DEMO = "1"
 # 把面板各状态渲染成 PNG 后退出（AGENTTRAY_SNAP_SCALE=2 出 2 倍图）
 $env:AGENTTRAY_SNAP = "$PWD\snap"; bin\Release\net8.0-windows\AgentTray.exe
+# 只显示工作目录在某个目录下的会话（--dump 也认）：用真实会话录屏时，把别的会话挡在画面外。看过/置顶状态另存一份，不动平时的
+$env:AGENTTRAY_ONLY = "$PWD\demo"
 # 走真实的跳转逻辑（codex|grok <id>，cursor <项目目录>，antigravity|gemini <对话 id>）
 bin\Release\net8.0-windows\AgentTray.exe --jump codex <thread-id>
 # 某个终端会话（按 claude / codex 的进程号）的标签页现在是不是在前台，也就是它的通知会不会被压下

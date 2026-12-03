@@ -110,7 +110,33 @@ namespace AgentTray
             all.AddRange(AntigravityCollector.Collect());
             all.AddRange(CursorCollector.Collect());
             all.AddRange(GeminiCollector.Collect());
-            return all;
+            return Only == null ? all : OnlyUnder(all);
+        }
+
+        /// <summary>
+        /// AGENTTRAY_ONLY=&lt;directory&gt;: show nothing but the sessions working under that directory. For recording the real
+        /// thing on real sessions (a folder of sample projects) on a machine whose other sessions must stay off screen.
+        /// </summary>
+        public static readonly string Only = OnlyRoot();
+
+        private static string OnlyRoot()
+        {
+            string v = Environment.GetEnvironmentVariable("AGENTTRAY_ONLY");
+            if (string.IsNullOrWhiteSpace(v)) return null;
+            try { return Path.GetFullPath(v).TrimEnd('\\', '/') + "\\"; } catch { return null; }
+        }
+
+        private static List<Session> OnlyUnder(List<Session> all)
+        {
+            // the "N older sessions" footers count what was left out, so they go too
+            ClaudeCollector.OlderCount = CodexCollector.OlderCount = GrokCollector.OlderCount = 0;
+            AntigravityCollector.OlderCount = CursorCollector.OlderCount = GeminiCollector.OlderCount = 0;
+            return all.Where(s =>
+            {
+                if (string.IsNullOrEmpty(s.Cwd)) return false;
+                try { return (Path.GetFullPath(s.Cwd).TrimEnd('\\', '/') + "\\").StartsWith(Only, StringComparison.OrdinalIgnoreCase); }
+                catch { return false; }
+            }).ToList();
         }
 
         private static int Dump(string path, bool withPreview)
@@ -129,6 +155,7 @@ namespace AgentTray
             Run("antigravity", AntigravityCollector.Collect);
             Run("cursor", CursorCollector.Collect);
             Run("gemini", GeminiCollector.Collect);
+            if (Only != null) { all = OnlyUnder(all); sb.AppendLine($"# only sessions under {Only}"); }
             sb.AppendLine($"# per collector, ms: {string.Join(", ", took)}");
             sb.AppendLine($"# sessions ({sw.ElapsedMilliseconds} ms) claudeOlder={ClaudeCollector.OlderCount} codexOlder={CodexCollector.OlderCount} grokOlder={GrokCollector.OlderCount} agyOlder={AntigravityCollector.OlderCount} cursorOlder={CursorCollector.OlderCount} geminiOlder={GeminiCollector.OlderCount}");
             foreach (var s in all.OrderBy(s => s.Source).ThenBy(s => s.Status))

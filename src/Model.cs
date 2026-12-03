@@ -80,7 +80,9 @@ namespace AgentTray
         public string View { get; set; } = "source";
         public long MuteUntil { get; set; }
 
-        private static string PathOf => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AgentTray", "state.json");
+        // A run narrowed to one directory (AGENTTRAY_ONLY) keeps its own file: what was seen there says nothing about the real sessions.
+        private static string PathOf => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AgentTray",
+            Program.Only == null ? "state.json" : "state-only.json");
 
         public static UserState Load()
         {

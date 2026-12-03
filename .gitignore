@@ -16,3 +16,6 @@ video/douyin/vo_breeze/
 video/douyin/vo_breeze_takes/
 video/douyin/timeline_*.js
 video/douyin/apps/
+demo/
+video/douyin/rec/
+__pycache__/
