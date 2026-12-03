@@ -130,7 +130,11 @@ namespace AgentTray
         {
             public int Pid;
             public string SessionId, Cwd, Kind;
+            public string Status;    // busy / idle / waiting, as the session itself reports it
+            public long StatusAtMs;  // unix ms of when it entered that status, 0 if not recorded
             public long ProcStart;   // FILETIME of the process that wrote it, 0 if not recorded
+            /// <summary>Stopped at a question only the user can answer (a permission prompt and the like).</summary>
+            public bool Waiting => Status == "waiting";
             /// <summary>A terminal session, as opposed to Claude Code's background workers (bg, daemon, daemon-worker).</summary>
             public bool Interactive => Kind == null || Kind == "interactive";
         }
@@ -195,6 +199,8 @@ namespace AgentTray
                     SessionId = id.ToLowerInvariant(),
                     Cwd = r.Str("cwd"),
                     Kind = r.Str("kind"),
+                    Status = r.Str("status"),
+                    StatusAtMs = Num(r, "statusUpdatedAt"),
                     ProcStart = Num(r, "procStart"),
                 };
             }
@@ -426,6 +432,7 @@ namespace AgentTray
             // What Claude Code itself says each process has open. Processes it registered as background workers are not
             // terminals to jump to, and must not take a transcript away from the terminal that owns it.
             var registered = new Dictionary<int, FileInfo>();   // pid → its transcript, null while the session has none yet
+            var entries = new Dictionary<int, ClaudeRegistry.Entry>();
             var terminals = new List<ProcInfo>();
             foreach (var p in procs.Where(p => p.Name == "claude.exe"))
             {
@@ -433,6 +440,7 @@ namespace AgentTray
                 if (e != null && !e.Interactive) continue;
                 terminals.Add(p);
                 if (e == null) continue;
+                entries[p.Pid] = e;
                 var f = TranscriptOf(e.SessionId, e.Cwd, p.Cwd);
                 registered[p.Pid] = f;
                 if (f != null) claimed.Add(f.FullName);   // claimed up front, so no guess below can take it
@@ -490,7 +498,15 @@ namespace AgentTray
                     };
                     s.Sub = $"本机终端 · {Fmt.ShortPath(p.Cwd)}";
                     if (s.ProviderId != null) s.ResumeCommand = $"cd /d \"{p.Cwd}\" && claude --resume {s.ProviderId}";
-                    if (!working && file != null && PendingToolUse(file.FullName)) { s.Status = Status.Needs; s.Badge = "等待确认"; }
+                    // Stopped at a permission prompt: the session says so itself, and since when. The transcript cannot be
+                    // asked: the step being asked about is only written there once it has been answered. Reading the
+                    // transcript stays as the fallback for a Claude Code that does not report its status.
+                    if (entries.TryGetValue(p.Pid, out var reg) && reg.Waiting)
+                    {
+                        s.Status = Status.Needs; s.Badge = "等待确认";
+                        if (reg.StatusAtMs > 0) s.LastActivityUtc = DateTimeOffset.FromUnixTimeMilliseconds(reg.StatusAtMs).UtcDateTime;
+                    }
+                    else if (!working && reg?.Status == null && file != null && PendingToolUse(file.FullName)) { s.Status = Status.Needs; s.Badge = "等待确认"; }
                     sessions.Add(s);
                 }
             }
