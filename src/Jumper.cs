@@ -23,8 +23,14 @@ namespace AgentTray
                 switch (s.Jump)
                 {
                     case JumpKind.Terminal:
-                        // terminal closed (or pid reused by something else) → resume the session in a new tab
-                        return IsAgentAlive(s.Pid) && JumpToTerminal(s.Pid) ? null : ResumeInNewTab(s);
+                        return OffTheUiThread(() =>
+                        {
+                            // Still running: go to it, and if its window cannot be found say so. Resuming here would open
+                            // the same session a second time, with two processes writing to one transcript.
+                            if (IsAgentAlive(s.Pid)) return JumpToTerminal(s.Pid) ? null : StillOpen(s.Pid);
+                            // terminal closed (or pid reused by something else) → resume the session in a new tab
+                            return ResumeUnlessOpen(s);
+                        }, late);
                     case JumpKind.CodexDesktop:
                         Native.OpenKeepingMaximized("ChatGPT", () => OpenUrl("codex://threads/" + s.ProviderId));
                         return null;
@@ -34,10 +40,46 @@ namespace AgentTray
                     case JumpKind.AppWindow:
                         return OpenAppWindow(s, late);
                     default:
-                        return ResumeInNewTab(s);
+                        return OffTheUiThread(() => ResumeUnlessOpen(s), late);
                 }
             }
             catch (Exception e) { return e.Message; }
+        }
+
+        /// <summary>
+        /// Finding a terminal tab reads other programs' UI trees and waits on their consoles. Done on the panel's own thread
+        /// that freezes the panel for a second and makes UI Automation unreliable, so it runs on a thread of its own; a
+        /// failure is reported through <paramref name="late"/>. Without one (command line) the call waits for the result.
+        /// </summary>
+        private static string OffTheUiThread(Func<string> work, Action<string> late)
+        {
+            string err = null;
+            var t = new Thread(() =>
+            {
+                try { err = work(); } catch (Exception e) { err = e.Message; }
+                if (err != null) late?.Invoke(err);
+            }) { IsBackground = true };
+            t.SetApartmentState(ApartmentState.MTA);
+            t.Start();
+            if (late != null) return null;
+            t.Join();
+            return err;
+        }
+
+        private static string StillOpen(int pid) => $"这个会话还开着（进程 {pid}），但没找到它所在的窗口，所以没有再开一个。请手动切到那个终端。";
+
+        /// <summary>
+        /// The list is a few seconds old and the pairing of processes with sessions can be wrong, so ask Claude Code's own
+        /// registry once more whether some running terminal has this session open before starting another one on it.
+        /// </summary>
+        private static string ResumeUnlessOpen(Session s)
+        {
+            if (s.Source == Source.Claude)
+            {
+                int pid = ClaudeRegistry.LivePidOf(s.ProviderId);
+                if (pid > 0) return JumpToTerminal(pid) ? null : StillOpen(pid);
+            }
+            return ResumeInNewTab(s);
         }
 
         /// <summary>
@@ -141,15 +183,8 @@ namespace AgentTray
 
         private static bool IsAgentAlive(int pid)
         {
-            if (pid <= 0) return false;
-            try
-            {
-                using var p = Process.GetProcessById(pid);
-                if (p.HasExited) return false;
-                string n = p.ProcessName.ToLowerInvariant();
-                return n == "claude" || n == "codex";
-            }
-            catch { return false; }
+            string exe = Native.ExeNameOf(pid)?.ToLowerInvariant();
+            return exe == "claude.exe" || exe == "codex.exe";
         }
 
         public static void OpenUrl(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
@@ -167,46 +202,70 @@ namespace AgentTray
             return null;
         }
 
-        /// <summary>Temporarily retitles the process's console with a unique marker, finds that Windows Terminal tab through UI Automation, selects it and brings its window forward.</summary>
+        /// <summary>
+        /// Temporarily retitles the process's console with a unique marker, finds that Windows Terminal tab through UI
+        /// Automation, selects it and brings its window forward. The program in the console can write its own title at any
+        /// moment (Claude Code does while it works), which wipes the marker, so the marker is put back every round until a
+        /// tab shows it. If no tab ever does (the tab was renamed by hand, say), the tab whose name is exactly the console's
+        /// own title is taken, provided there is only one such tab.
+        /// </summary>
         public static bool JumpToTerminal(int pid)
         {
             string marker = "AGENTTRAY-" + Guid.NewGuid().ToString("N").Substring(0, 8);
-            string original = Native.WithConsole(pid, () =>
+            // Reads the title; if it is not the marker, remembers it as the real one and puts the marker on.
+            string real = null;
+            bool Mark() => Native.WithConsole(pid, () =>
             {
                 var sb = new StringBuilder(1024);
                 Native.GetConsoleTitleW(sb, sb.Capacity);
-                Native.SetConsoleTitleW(marker);
-                return sb.ToString();
-            }, null);
-            if (original == null) return FocusAncestorWindow(pid);
+                string now = sb.ToString();
+                if (now != marker) { real = now; Native.SetConsoleTitleW(marker); }
+                return true;
+            }, false);
+            if (!Mark()) return FocusAncestorWindow(pid);
 
             AutomationElement tab = null, window = null;
             try
             {
-                for (int i = 0; i < 25 && tab == null; i++)
+                for (int i = 0; i < 30 && tab == null; i++)
                 {
                     Thread.Sleep(40);
                     (tab, window) = FindTab(name => name.Contains(marker));
+                    if (tab == null) Mark();
                 }
             }
             finally
             {
-                Native.WithConsole(pid, () => Native.SetConsoleTitleW(original), false);
+                // put the real title back, unless the program has already written a newer one over the marker
+                Native.WithConsole(pid, () =>
+                {
+                    var sb = new StringBuilder(1024);
+                    Native.GetConsoleTitleW(sb, sb.Capacity);
+                    if (sb.ToString() == marker) Native.SetConsoleTitleW(real ?? "");
+                    return true;
+                }, false);
             }
+            if (tab == null && !string.IsNullOrEmpty(real)) (tab, window) = FindTab(name => name == real, onlyIfUnique: true);
             if (tab == null) return FocusAncestorWindow(pid);
             try { ((SelectionItemPattern)tab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select(); } catch { }
             Native.BringToFront(new IntPtr(window.Current.NativeWindowHandle));
             return true;
         }
 
-        private static (AutomationElement tab, AutomationElement window) FindTab(Func<string, bool> match)
+        private static (AutomationElement tab, AutomationElement window) FindTab(Func<string, bool> match, bool onlyIfUnique = false)
         {
             var wc = new PropertyCondition(AutomationElement.ClassNameProperty, "CASCADIA_HOSTING_WINDOW_CLASS");
             var tc = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
+            (AutomationElement, AutomationElement) found = (null, null);
             foreach (AutomationElement w in AutomationElement.RootElement.FindAll(TreeScope.Children, wc))
                 foreach (AutomationElement t in w.FindAll(TreeScope.Descendants, tc))
-                    if (match(t.Current.Name ?? "")) return (t, w);
-            return (null, null);
+                {
+                    if (!match(t.Current.Name ?? "")) continue;
+                    if (!onlyIfUnique) return (t, w);
+                    if (found.Item1 != null) return (null, null);   // two tabs carry this name: cannot tell which one is ours
+                    found = (t, w);
+                }
+            return found;
         }
 
         /// <summary>Name of the selected tab in the foreground Windows Terminal window, or null if WT is not in front.</summary>

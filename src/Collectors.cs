@@ -98,6 +98,94 @@ namespace AgentTray
         public static string NormPath(string p) => (p ?? "").Replace(@"\\?\", "").TrimEnd('\\', '/').ToLowerInvariant();
     }
 
+    /// <summary>
+    /// Claude Code keeps one file per running process, ~/.claude/sessions/&lt;pid&gt;.json, naming the session that process has
+    /// open right now (it follows /resume and /clear). This is the only exact process → session link: guessing from the
+    /// folder and file times pairs a terminal with someone else's transcript as soon as two Claude processes share a
+    /// folder, and the session it really has open then looks closed. The *.key files beside them are never read.
+    /// </summary>
+    internal static class ClaudeRegistry
+    {
+        internal sealed class Entry
+        {
+            public int Pid;
+            public string SessionId, Cwd, Kind;
+            public long ProcStart;   // FILETIME of the process that wrote it, 0 if not recorded
+            /// <summary>A terminal session, as opposed to Claude Code's background workers (bg, daemon, daemon-worker).</summary>
+            public bool Interactive => Kind == null || Kind == "interactive";
+        }
+
+        private static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "sessions");
+        private static readonly Dictionary<int, Entry> LastGood = new();
+
+        /// <summary>What the process with this pid and start time has registered, or null if it registered nothing.</summary>
+        public static Entry Of(int pid, DateTime? startUtc)
+        {
+            string path = Path.Combine(Dir, pid + ".json");
+            Entry e;
+            lock (LastGood)
+            {
+                if (!File.Exists(path)) { LastGood.Remove(pid); return null; }
+                e = ReadFile(path);
+                if (e != null) LastGood[pid] = e;
+                else LastGood.TryGetValue(pid, out e);   // caught while being rewritten: keep what it said a moment ago
+            }
+            if (e == null || e.Pid != pid) return null;
+            // a file left behind by an earlier process that had the same pid
+            if (e.ProcStart != 0 && startUtc != null && Math.Abs((DateTime.FromFileTimeUtc(e.ProcStart) - startUtc.Value).TotalSeconds) > 2) return null;
+            return e;
+        }
+
+        /// <summary>The most recently started running terminal session of Claude that has this session open, 0 if none.</summary>
+        public static int LivePidOf(string sessionId)
+        {
+            if (string.IsNullOrEmpty(sessionId)) return 0;
+            int best = 0; DateTime bestStart = DateTime.MinValue;
+            try
+            {
+                var running = new HashSet<int>(Native.SnapshotProcesses().Where(p => p.Name.Equals("claude.exe", StringComparison.OrdinalIgnoreCase)).Select(p => p.Pid));
+                foreach (string f in Directory.EnumerateFiles(Dir, "*.json"))
+                {
+                    if (!int.TryParse(Path.GetFileNameWithoutExtension(f), out int pid) || !running.Contains(pid)) continue;
+                    DateTime? start = Native.ProcessStart(pid);
+                    var e = Of(pid, start);
+                    if (e == null || !e.Interactive || !string.Equals(e.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (best == 0 || (start ?? DateTime.MinValue) > bestStart) { best = pid; bestStart = start ?? DateTime.MinValue; }
+                }
+            }
+            catch { }
+            return best;
+        }
+
+        private static Entry ReadFile(string path)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var doc = JsonDocument.Parse(fs);
+                var r = doc.RootElement;
+                string id = r.Str("sessionId");
+                if (string.IsNullOrEmpty(id)) return null;
+                return new Entry
+                {
+                    Pid = (int)Num(r, "pid"),
+                    SessionId = id.ToLowerInvariant(),
+                    Cwd = r.Str("cwd"),
+                    Kind = r.Str("kind"),
+                    ProcStart = Num(r, "procStart"),
+                };
+            }
+            catch { return null; }
+        }
+
+        private static long Num(JsonElement r, string name)
+        {
+            if (!r.TryGetProperty(name, out var v)) return 0;
+            if (v.ValueKind == JsonValueKind.Number) return v.TryGetInt64(out long n) ? n : 0;
+            return v.ValueKind == JsonValueKind.String && long.TryParse(v.GetString(), out long s) ? s : 0;
+        }
+    }
+
     internal static class ClaudeCollector
     {
         private static readonly string ProjectsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "projects");
@@ -218,34 +306,98 @@ namespace AgentTray
             return m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
         }
 
+        private static string ProjectDirOf(string cwd) => Path.Combine(ProjectsDir, Regex.Replace((cwd ?? "").TrimEnd('\\'), "[^A-Za-z0-9]", "-"));
+
+        private static readonly Dictionary<string, string> PathById = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, DateTime> SearchedAt = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The transcript of a session id. It lives in the folder of the directory the session was started in, which is
+        /// not always where the process is now, so every project folder is searched when the likely ones miss.
+        /// A brand-new session has no transcript until its first message.
+        /// </summary>
+        private static FileInfo TranscriptOf(string sessionId, params string[] cwds)
+        {
+            lock (PathById)
+            {
+                if (PathById.TryGetValue(sessionId, out string known) && File.Exists(known)) return new FileInfo(known);
+                string found = null;
+                foreach (string cwd in cwds)
+                {
+                    if (string.IsNullOrEmpty(cwd)) continue;
+                    string f = Path.Combine(ProjectDirOf(cwd), sessionId + ".jsonl");
+                    if (File.Exists(f)) { found = f; break; }
+                }
+                if (found == null && (!SearchedAt.TryGetValue(sessionId, out DateTime at) || (DateTime.UtcNow - at).TotalSeconds > 15))
+                {
+                    SearchedAt[sessionId] = DateTime.UtcNow;
+                    try
+                    {
+                        foreach (string d in Directory.EnumerateDirectories(ProjectsDir))
+                        {
+                            string f = Path.Combine(d, sessionId + ".jsonl");
+                            if (File.Exists(f)) { found = f; break; }
+                        }
+                    }
+                    catch { }
+                }
+                if (found == null) return null;
+                PathById[sessionId] = found;
+                return new FileInfo(found);
+            }
+        }
+
         public static List<Session> Collect(List<ProcInfo> procs)
         {
             var sessions = new List<Session>();
             var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             DateTime weekAgo = DateTime.UtcNow.AddDays(-7), dayAgo = DateTime.UtcNow.AddDays(-1);
-            foreach (var group in procs.Where(p => p.Name == "claude.exe").GroupBy(p => ProcessScan.NormPath(p.Cwd)))
+            // What Claude Code itself says each process has open. Processes it registered as background workers are not
+            // terminals to jump to, and must not take a transcript away from the terminal that owns it.
+            var registered = new Dictionary<int, FileInfo>();   // pid → its transcript, null while the session has none yet
+            var terminals = new List<ProcInfo>();
+            foreach (var p in procs.Where(p => p.Name == "claude.exe"))
+            {
+                var e = ClaudeRegistry.Of(p.Pid, p.StartUtc);
+                if (e != null && !e.Interactive) continue;
+                terminals.Add(p);
+                if (e == null) continue;
+                var f = TranscriptOf(e.SessionId, e.Cwd, p.Cwd);
+                registered[p.Pid] = f;
+                if (f != null) claimed.Add(f.FullName);   // claimed up front, so no guess below can take it
+            }
+            foreach (var group in terminals.GroupBy(p => ProcessScan.NormPath(p.Cwd)))
             {
                 var ps = group.Select(p => (p, working: IsWorking(p.Title)))
                               .OrderByDescending(x => x.working).ThenByDescending(x => x.p.StartUtc).ToList();
-                string dir = Path.Combine(ProjectsDir, Regex.Replace(group.First().Cwd.TrimEnd('\\'), "[^A-Za-z0-9]", "-"));
-                // only interactive transcripts can belong to a terminal; automation (claude -p) writes sdk-cli ones into the same folder
-                var pool = Directory.Exists(dir)
-                    ? new DirectoryInfo(dir).GetFiles("*.jsonl").Where(f => f.LastWriteTimeUtc > weekAgo).OrderByDescending(f => f.LastWriteTimeUtc).Where(f => Facts(f).Interactive).ToList()
-                    : new List<FileInfo>();
-                // explicit --resume <id> wins, the rest take the newest unclaimed transcript
+                string dir = ProjectDirOf(group.First().Cwd);
                 var assigned = new FileInfo[ps.Count];
+                var known = new bool[ps.Count];   // the session is known exactly, even if it has no transcript yet
+                // 1. the registry: exact
+                for (int i = 0; i < ps.Count; i++)
+                    if (registered.TryGetValue(ps[i].p.Pid, out var f)) { known[i] = true; assigned[i] = f; }
+                // 2. a Claude Code too old to register: --resume <id> on the command line
                 for (int i = 0; i < ps.Count; i++)
                 {
+                    if (known[i]) continue;
                     string rid = ResumeIdFromCmd(ps[i].p.Cmd);
                     if (rid == null) continue;
                     var f = new FileInfo(Path.Combine(dir, rid + ".jsonl"));
-                    if (f.Exists) { assigned[i] = f; claimed.Add(f.FullName); }
+                    if (f.Exists) { assigned[i] = f; claimed.Add(f.FullName); known[i] = true; }
                 }
-                for (int i = 0; i < ps.Count; i++)
+                // 3. still unknown: guess the newest transcript of this folder that nobody has. Only interactive transcripts
+                //    can belong to a terminal; automation (claude -p) writes sdk-cli ones into the same folder.
+                if (known.Contains(false))
                 {
-                    if (assigned[i] != null) continue;
-                    var f = pool.FirstOrDefault(x => !claimed.Contains(x.FullName));
-                    if (f != null) { assigned[i] = f; claimed.Add(f.FullName); }
+                    var pool = Directory.Exists(dir)
+                        ? new DirectoryInfo(dir).GetFiles("*.jsonl").Where(f => f.LastWriteTimeUtc > weekAgo).OrderByDescending(f => f.LastWriteTimeUtc).Where(f => Facts(f).Interactive).ToList()
+                        : new List<FileInfo>();
+                    for (int i = 0; i < ps.Count; i++)
+                    {
+                        if (known[i]) continue;
+                        var f = pool.FirstOrDefault(x => !claimed.Contains(x.FullName));
+                        if (f != null) { assigned[i] = f; claimed.Add(f.FullName); }
+                    }
                 }
                 for (int i = 0; i < ps.Count; i++)
                 {
@@ -271,6 +423,10 @@ namespace AgentTray
                     sessions.Add(s);
                 }
             }
+
+            // The same session open in two terminals: both write to one transcript, so say so on each of them.
+            foreach (var twice in sessions.Where(s => s.ProviderId != null).GroupBy(s => s.ProviderId).Where(g => g.Count() > 1))
+                foreach (var s in twice) s.Sub += " · 同一会话开了 " + twice.Count() + " 处";
 
             // closed terminals: interactive transcripts touched in the last 7 days that no running process owns
             OlderCount = 0;

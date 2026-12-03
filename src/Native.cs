@@ -231,8 +231,21 @@ namespace AgentTray
 
         public static string ForegroundProcessName()
         {
-            try { using var p = System.Diagnostics.Process.GetProcessById(ForegroundPid()); return p.ProcessName; }
-            catch { return null; }
+            string exe = ExeNameOf(ForegroundPid());
+            return exe == null ? null : System.IO.Path.GetFileNameWithoutExtension(exe);
+        }
+
+        /// <summary>
+        /// The file name a running process was started from, e.g. "claude.exe"; null if no such process.
+        /// Not Process.ProcessName: on .NET 8 that follows the file when it is renamed, and updaters rename a running
+        /// exe to put the new one in its place (Claude Code leaves "claude.exe.old.&lt;time&gt;.&lt;pid&gt;"), after which every
+        /// process of the old version would stop looking like the program it is.
+        /// </summary>
+        public static string ExeNameOf(int pid)
+        {
+            if (pid <= 0) return null;
+            foreach (var p in SnapshotProcesses()) if (p.Pid == pid) return p.Name;
+            return null;
         }
 
         // ---------- environment ----------

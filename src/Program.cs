@@ -29,7 +29,8 @@ namespace AgentTray
             int dump = Array.IndexOf(args, "--dump");
             if (dump >= 0) return Dump(args.Length > dump + 1 ? args[dump + 1] : "agenttray-dump.txt", args.Contains("--preview"));
 
-            // debug: --jump codex|grok <id>, --jump cursor <folder or ->, --jump antigravity|gemini <conversation id or ->
+            // debug: --jump codex|grok <id>, --jump cursor <folder or ->, --jump antigravity|gemini <conversation id or ->,
+            // --jump terminal <pid>, --jump claude <session id> (goes to the terminal that has it open; never resumes)
             // exercises the same jump path as the panel
             int jmp = Array.IndexOf(args, "--jump");
             if (jmp >= 0 && args.Length > jmp + 2)
@@ -38,6 +39,8 @@ namespace AgentTray
                 var s = kind == "cursor" ? new Session { Source = Source.Cursor, Jump = JumpKind.AppWindow, App = "Cursor", Cwd = arg == "-" ? "" : arg, OpenFolder = arg != "-" }
                     : kind == "antigravity" ? new Session { Source = Source.Antigravity, Jump = JumpKind.AppWindow, App = "Antigravity", ProviderId = arg == "-" ? null : arg, Title = arg }
                     : kind == "gemini" ? new Session { Source = Source.Gemini, Jump = JumpKind.AppWindow, App = GeminiCollector.App, ProviderId = arg == "-" ? null : arg, Title = arg }
+                    : kind == "terminal" ? new Session { Source = Source.Claude, Jump = JumpKind.Terminal, Pid = int.TryParse(arg, out int tp) ? tp : 0 }
+                    : kind == "claude" ? new Session { Source = Source.Claude, Jump = JumpKind.ResumeInNewTab, ProviderId = arg }   // no ResumeCommand: a closed session only gets reported
                     : new Session { ProviderId = arg, Jump = kind == "grok" ? JumpKind.GrokApp : JumpKind.CodexDesktop };
                 string err = Jumper.Jump(s);
                 if (err != null) Console.Error.WriteLine(err);
