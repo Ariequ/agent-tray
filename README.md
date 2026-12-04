@@ -4,8 +4,6 @@
 
 ![演示](docs/demo.gif)
 
-完整演示视频：[docs/agent-tray-demo.mp4](docs/agent-tray-demo.mp4)
-
 [English](#english)
 
 ## 为什么做这个
@@ -166,16 +164,6 @@ bin\Release\net8.0-windows\AgentTray.exe --env env.txt
 ```
 
 崩溃日志：`%APPDATA%\AgentTray\crash.log`。
-
-演示视频在 `video/` 目录：`demo.html` 里的 `render(t)` 只依赖时间 t，`render.py` 用 Playwright 逐帧截图再用 ffmpeg 合成。
-
-```powershell
-pip install playwright pillow
-python video/render.py sheet sheet.png 2 10 30   # 抽几帧拼成联系表
-python video/render.py frames demo.mp4 30        # 出完整视频（需要 ffmpeg 和 Edge）
-```
-
-竖屏短视频版（1080×1920，带配音，画面时间点由配音时长推出来）在 [`video/douyin/`](video/douyin/)，重建步骤见那个目录的 README。
 
 ## English
 
