@@ -26,6 +26,7 @@
 | 预览 | 不切过去，先看最近几轮对话说到哪了 |
 | 完成通知 | 会话变成「需要你」时弹系统通知，正文带上它最新的回复；点通知直接跳过去 |
 | 稍后提醒 / 置顶 / 暂停通知 | 10 分钟后再提醒；常用会话置顶；暂停通知 1 小时或到明早 |
+| 套餐额度 | 面板顶部一行、托盘提示里一行：Claude / Codex / Cursor / Antigravity 用掉了多少（取最紧的那个额度），DeepSeek 余额；鼠标停上去看每个额度窗口和重置时间。托盘右键「显示额度」可关 |
 
 <p>
 <img src="docs/images/compact.png" width="300" alt="简要面板">
@@ -116,7 +117,21 @@ Start-Process bin\Release\net8.0-windows\AgentTray.exe
 - 「完成未看」：终端会话从工作中变成空闲、而你还没切到那个标签页看过，就算一次。Antigravity 和 Cursor 没有已读记录，按「它安静下来时，它的窗口不在前台」算。Gemini 不参与，因为看不出它什么时候答完。
 - 你正看着的会话不弹通知。终端会话：它的标签页就是前台 Windows Terminal 窗口里选中的那一个时，什么通知都不弹；弹之前会给它的控制台标题挂一下临时标记来确认是哪个标签页，不只靠标题比对（两个会话同名、子进程共用控制台时，标题比对会认错）。桌面应用（Codex、Grok、Cursor、Antigravity）：它的窗口在前台时不弹「完成 / 有新回复」这类通知；「等待确认」照弹，因为看不出窗口里显示的是不是那条对话。每次弹或不弹都在 `%APPDATA%\AgentTray\notify.log` 里记一行（不含标题和正文），误弹了可以对着查。
 - 托盘启动的程序（新标签页里 resume 的 `claude` / `codex`、各个桌面应用）会继承托盘的环境变量。托盘如果是从某个 AI 会话里启动的，会带着那个会话的私有变量：resume 出来的 Claude Code 看到 `CLAUDE_CODE_CHILD_SESSION` 会把自己当成子会话，不再保存对话记录。所以托盘启动时会丢掉继承来的环境，换成和从资源管理器启动一样的环境（只保留 `AGENTTRAY_*`）。
-- 不读任何凭据文件，也不读 Antigravity 守护进程的令牌和 Cursor 记录里的密钥字段。也不碰 Gemini 的登录信息，不用你的账号去调 Google 的接口。用户状态（已看、稍后提醒、置顶）存在 `%APPDATA%\AgentTray\state.json`。
+- 会话列表不读任何凭据文件，也不读 Antigravity 守护进程的令牌和 Cursor 记录里的密钥字段。也不碰 Gemini 的登录信息，不用你的账号去调 Google 的接口。读凭据的只有下面的「套餐额度」，可以关掉。用户状态（已看、稍后提醒、置顶）存在 `%APPDATA%\AgentTray\state.json`。
+
+## 套餐额度从哪来
+
+额度要问各家的服务器，所以这一块**会读本机 AI 工具的登录信息**，并且只发给那一家自己的接口。只读，不刷新、不改写任何 token；token 过期时提示你用一下那个工具让它自己续期。查询逻辑移植自 [Orca](https://github.com/stablyai/orca) 的用量模块。不想要这一块，托盘右键取消「显示额度」，之后一个文件都不会读。
+
+| 来源 | 读什么 | 查哪里 | 多久一次 |
+|---|---|---|---|
+| Claude Code | `~/.claude/.credentials.json` 里的 OAuth token | `api.anthropic.com/api/oauth/usage` | 2 分钟 |
+| Codex | `~/.codex/auth.json` 里的 ChatGPT token（API key 登录没有套餐额度，不查） | `chatgpt.com/backend-api/wham/usage` | 2 分钟 |
+| Cursor | `state.vscdb` 里的 `cursorAuth/accessToken`；新版是加密存的，用 Cursor 自己的 `Local State` 密钥按当前 Windows 用户解开（DPAPI） | `cursor.com/api/usage-summary` | 3 分钟 |
+| Antigravity | 不读文件，运行 `agy -p /usage --output-format json`（不消耗额度） | 由 `agy` 自己去查 | 5 分钟 |
+| DeepSeek | 环境变量 `DEEPSEEK_API_KEY`，没有就读 Orca 保存的 key（`~/.orca/deepseek-api-key.enc`，同样按当前用户解开） | `api.deepseek.com/user/balance` | 10 分钟 |
+
+本机没登录的工具不显示。某一家这次查失败了，继续显示上次的数字并变暗，鼠标停上去能看到原因。总数和 Orca 状态栏一样取「最紧的主额度」：Antigravity 只看 Gemini 额度池，Cursor 只看 Cursor 模型，Claude 的 Fable 周额度这类按模型单列的不算进总数，但都能在提示里看到。
 
 ## 已知限制
 

@@ -36,6 +36,7 @@ namespace AgentTray
         private readonly DockPanel _dock = new();
         private readonly StackPanel _header = new() { Orientation = Orientation.Horizontal };
         private readonly Grid _top = new();
+        private readonly Border _usageBar = new();
         private readonly TextBox _search;
         private readonly StackPanel _list = new() { Margin = new Thickness(6, 0, 6, 8) };
         private readonly ScrollViewer _scroll;
@@ -62,9 +63,11 @@ namespace AgentTray
 
             _body.Children.Add(_scroll);
             DockPanel.SetDock(_header, Dock.Top);
+            DockPanel.SetDock(_usageBar, Dock.Top);
             DockPanel.SetDock(_top, Dock.Top);
             DockPanel.SetDock(_footer, Dock.Bottom);
             _dock.Children.Add(_header);
+            _dock.Children.Add(_usageBar);
             _dock.Children.Add(_top);
             _dock.Children.Add(_footer);
             _dock.Children.Add(_body);
@@ -133,6 +136,7 @@ namespace AgentTray
             var sb = new StringBuilder();
             sb.Append(_mode).Append('|').Append(_tray.State.View).Append('|').Append(_filter).Append('|').Append(string.Join(",", _off))
               .Append('|').Append(_showOlder).Append('|').Append(_search.Text).Append('|').Append(_selectedKey).Append('|').Append(_previewing?.Key);
+            foreach (var u in _tray.UsageList) sb.Append(u.Id).Append(u.HeadlinePercent).Append(u.BalanceText).Append(u.Stale).Append(u.UpdatedAt.Ticks);
             foreach (var s in All) sb.Append(s.Key).Append(s.Status).Append(s.Badge).Append(s.Title).Append(s.Sub).Append(Fmt.Ago(s.LastActivityUtc)).Append(s.Pinned).Append(s.Recent);
             return sb.ToString();
         }
@@ -147,6 +151,7 @@ namespace AgentTray
             double offset = viewKey == _lastViewKey ? _scroll.VerticalOffset : 0;
             _lastViewKey = viewKey;
             BuildHeader();
+            BuildUsage();
             BuildTop();
             BuildFooter();
             if (_previewing != null) { BuildPreview(); return; }
@@ -180,6 +185,83 @@ namespace AgentTray
             Grid.SetColumn(right, 1);
             grid.Children.Add(right);
             _header.Children.Add(grid);
+        }
+
+        // ---------- plan usage strip ----------
+        private static readonly Brush UsageFull = B("#FF7A70");
+
+        private void BuildUsage()
+        {
+            var list = _tray.UsageList.Where(p => p.HasData || p.Error != null).ToList();
+            if (list.Count == 0 || _previewing != null) { _usageBar.Visibility = Visibility.Collapsed; _usageBar.Child = null; return; }
+            _usageBar.Visibility = Visibility.Visible;
+            _usageBar.Margin = new Thickness(16, 0, 12, 10);
+            var wrap = new WrapPanel { Orientation = Orientation.Horizontal };
+            var label = T("额度", 12, Text3); label.VerticalAlignment = VerticalAlignment.Center; label.Margin = new Thickness(0, 0, 10, 0);
+            wrap.Children.Add(label);
+            foreach (var p in list)
+            {
+                var chip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 12, 2), Background = Brushes.Transparent, Opacity = p.Stale ? 0.5 : 1 };
+                chip.Children.Add(UsageMark(p.Id, 16));
+                double pct = p.HeadlinePercent;
+                string text = pct >= 0 ? $"{Math.Round(pct)}%" : p.BalanceText ?? "—";
+                Brush color = pct >= 99.5 ? UsageFull : pct >= 80 ? Orange : Text1;
+                var v = T(text, 12, color, FontWeights.SemiBold); v.Margin = new Thickness(5, 0, 0, 0); v.VerticalAlignment = VerticalAlignment.Center;
+                chip.Children.Add(v);
+                chip.ToolTip = UsageTooltip(p);
+                ToolTipService.SetInitialShowDelay(chip, 200);
+                ToolTipService.SetShowDuration(chip, 60000);
+                wrap.Children.Add(chip);
+            }
+            _usageBar.Child = wrap;
+        }
+
+        private static object UsageTooltip(Usage.ProviderUsage p)
+        {
+            var sp = new StackPanel { MinWidth = 200 };
+            sp.Children.Add(new TextBlock { Text = p.Name + (string.IsNullOrEmpty(p.Plan) ? "" : "  ·  " + p.Plan), FontWeight = FontWeights.SemiBold });
+            if (p.UpdatedAt != default) sp.Children.Add(new TextBlock { Text = $"{p.UpdatedAt:HH:mm} 更新", Foreground = Brushes.Gray, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
+            foreach (var w in p.Windows)
+            {
+                var line = new TextBlock();
+                line.Inlines.Add(new System.Windows.Documents.Run($"{w.Label}：{Math.Round(Usage.ProviderUsage.Clamp(w.UsedPercent))}%"));
+                string reset = UsageReset(w);
+                if (reset != null) line.Inlines.Add(new System.Windows.Documents.Run($"    {reset} 重置") { Foreground = Brushes.Gray });
+                sp.Children.Add(line);
+            }
+            if (p.BalanceText != null) sp.Children.Add(new TextBlock { Text = "余额：" + p.BalanceText });
+            if (!string.IsNullOrEmpty(p.Error))
+            {
+                string note = p.HasData && p.UpdatedAt != default ? $"{p.Error}（显示的是 {p.UpdatedAt:HH:mm} 的数据）" : p.Error;
+                sp.Children.Add(new TextBlock { Text = note, Foreground = Brushes.IndianRed, TextWrapping = TextWrapping.Wrap, MaxWidth = 320, Margin = new Thickness(0, 4, 0, 0) });
+            }
+            return sp;
+        }
+
+        /// <summary>今天 11:20 / 明天 00:50 / 周日 11:00 / 12月14日</summary>
+        private static string UsageReset(Usage.UsageWindow w)
+        {
+            if (!(w.ResetsAt is long ms) || ms <= 0) return w.ResetDescription;
+            var at = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
+            int days = (at.Date - DateTime.Today).Days;
+            if (days <= 0) return "今天 " + at.ToString("HH:mm");
+            if (days == 1) return "明天 " + at.ToString("HH:mm");
+            if (days < 7) return "周" + "日一二三四五六"[(int)at.DayOfWeek] + " " + at.ToString("HH:mm");
+            return at.ToString("M月d日");
+        }
+
+        private static FrameworkElement UsageMark(string provider, double size)
+        {
+            Source? src = provider switch
+            {
+                "claude" => Source.Claude, "codex" => Source.Codex, "antigravity" => Source.Antigravity,
+                "cursor" => Source.Cursor, "gemini" => Source.Gemini, "grok" => Source.Grok, _ => null,
+            };
+            if (src != null) return Mark(src.Value, size);
+            (string text, string bg, string fg) = provider == "deepseek" ? ("D", "#4D6BFE", "#FFFFFF") : (provider.Substring(0, 1).ToUpperInvariant(), "#3A3A3A", "#F2F2F2");
+            var t = T(text, 9, B(fg), FontWeights.Bold);
+            t.HorizontalAlignment = HorizontalAlignment.Center;
+            return new Border { Width = size, Height = size, CornerRadius = new CornerRadius(5), Background = B(bg), BorderBrush = B(bg), BorderThickness = new Thickness(1), Child = t, VerticalAlignment = VerticalAlignment.Center };
         }
 
         private void BuildTop()

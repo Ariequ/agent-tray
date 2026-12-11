@@ -79,6 +79,8 @@ namespace AgentTray
         public string Mode { get; set; } = "compact";
         public string View { get; set; } = "source";
         public long MuteUntil { get; set; }
+        /// <summary>Plan usage strip; reading it means reading the AI tools' sign-in tokens, so it can be switched off.</summary>
+        public bool ShowUsage { get; set; } = true;
 
         // A run narrowed to one directory (AGENTTRAY_ONLY) keeps its own file: what was seen there says nothing about the real sessions.
         private static string PathOf => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AgentTray",

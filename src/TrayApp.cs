@@ -27,9 +27,14 @@ namespace AgentTray
         private string _pendingBalloon;   // the latest one a balloon is being prepared for; an older one still in the works gives way
         private int _collecting;
         private readonly string _snapDir = Environment.GetEnvironmentVariable("AGENTTRAY_SNAP");
+        private readonly Usage.UsageService _usageService = new();
+        private List<Usage.ProviderUsage> _usage = new();
+        private int _usageRefreshing;
 
         public UserState State => _state;
         public IReadOnlyList<Session> Sessions => _sessions;
+        /// <summary>Plan usage of the signed-in AI tools, worst first.</summary>
+        public IReadOnlyList<Usage.ProviderUsage> UsageList => _usage;
 
         [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int pid);
 
@@ -59,12 +64,60 @@ namespace AgentTray
             var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
             new Thread(() => { while (showEvent.WaitOne()) _app.Dispatcher.BeginInvoke(() => ShowFlyout("expanded")); }) { IsBackground = true }.Start();
 
+            StartUsage();
             var poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             poll.Tick += (s, e) => Poll();
             poll.Start();
             Poll();
             _app.Run();
         }
+
+        // ---------- plan usage ----------
+        private void StartUsage()
+        {
+            if (Demo.Enabled) { _usage = Usage.UsageService.DemoData(); return; }
+            if (!_state.ShowUsage) return;
+            if (_snapDir != null)
+            {
+                // the self-test snapshot is taken on the first poll: have the numbers ready by then
+                try { _usageService.RefreshAsync(true).Wait(TimeSpan.FromSeconds(40)); } catch { }
+                _usage = _usageService.Current;
+                return;
+            }
+            StartUsageTimer();
+        }
+
+        private DispatcherTimer _usageTimer;
+
+        private void StartUsageTimer()
+        {
+            if (_usageTimer != null) return;
+            // each provider keeps its own interval (2-10 min); this tick only checks who is due
+            var timer = _usageTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+            timer.Tick += (s, e) => RefreshUsage(false);
+            timer.Start();
+            RefreshUsage(true);
+        }
+
+        public void RefreshUsage(bool force)
+        {
+            if (Demo.Enabled || !_state.ShowUsage || Interlocked.Exchange(ref _usageRefreshing, 1) == 1) return;
+            Task.Run(async () =>
+            {
+                try
+                {
+                    await _usageService.RefreshAsync(force);
+                    var list = _usageService.Current;
+                    _ = _app.Dispatcher.BeginInvoke(() => { if (!_state.ShowUsage) return; _usage = list; RenderIcon(); _flyout.Refresh(); });
+                }
+                catch (Exception ex) { Program.LogCrash(ex); }
+                finally { Interlocked.Exchange(ref _usageRefreshing, 0); }
+            });
+        }
+
+        /// <summary>"Claude 26% · Codex 100% · DeepSeek ¥40.98" for the tray tooltip.</summary>
+        private string UsageTip() => string.Join(" · ", _usage.Where(p => p.HasData).Select(p =>
+            p.Name + " " + (p.HeadlinePercent >= 0 ? $"{Math.Round(p.HeadlinePercent)}%" : p.BalanceText)));
 
         // ---------- polling ----------
         private void Poll()
@@ -293,6 +346,8 @@ namespace AgentTray
             if (old != null) { Native.DestroyIcon(old.Handle); old.Dispose(); }
             string tip = $"需要你 {needs} · 工作中 {working} · 空闲 {idle}";
             if (_state.MuteUntil > UserState.NowMs) tip += "\n通知已暂停";
+            string usage = UsageTip();
+            if (usage.Length > 0) tip += "\n" + usage;
             _icon.Text = tip.Length > 127 ? tip.Substring(0, 127) : tip;
         }
 
@@ -311,6 +366,14 @@ namespace AgentTray
             var resume = new Forms.ToolStripMenuItem("恢复通知", null, (s, e) => { _state.MuteUntil = 0; _state.Save(); RenderIcon(); });
             m.Items.Add(resume);
             m.Items.Add(new Forms.ToolStripSeparator());
+            var usage = new Forms.ToolStripMenuItem("显示额度") { Checked = _state.ShowUsage, ToolTipText = "读取本机 Claude / Codex / Cursor / Antigravity / DeepSeek 的登录信息，查询各家的套餐用量" };
+            usage.Click += (s, e) =>
+            {
+                _state.ShowUsage = !_state.ShowUsage; _state.Save(); usage.Checked = _state.ShowUsage;
+                if (_state.ShowUsage) StartUsage();
+                else { _usageTimer?.Stop(); _usageTimer = null; _usage = new(); RenderIcon(); _flyout.Refresh(); }
+            };
+            m.Items.Add(usage);
             var startup = new Forms.ToolStripMenuItem("开机启动") { Checked = Startup.IsEnabled() };
             startup.Click += (s, e) => { Startup.Set(!startup.Checked); startup.Checked = Startup.IsEnabled(); };
             m.Items.Add(startup);
