@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -501,7 +502,17 @@ namespace AgentTray
                     // Stopped at a permission prompt: the session says so itself, and since when. The transcript cannot be
                     // asked: the step being asked about is only written there once it has been answered. Reading the
                     // transcript stays as the fallback for a Claude Code that does not report its status.
-                    if (entries.TryGetValue(p.Pid, out var reg) && reg.Waiting)
+                    // When it last said something. Not the transcript's write time: after a turn Claude Code keeps writing
+                    // there (the "while you were away" recap ~3 minutes later, hook and attachment records, rewrites), and
+                    // each write looked like a new reply that went unseen, so already-read sessions were announced again
+                    // minutes or hours late. The session's own idle time is exact; else the last real message's timestamp.
+                    entries.TryGetValue(p.Pid, out var reg);
+                    if (!working)
+                    {
+                        if (reg?.Status == "idle" && reg.StatusAtMs > 0) s.LastActivityUtc = DateTimeOffset.FromUnixTimeMilliseconds(reg.StatusAtMs).UtcDateTime;
+                        else if (file != null && LastTalkUtc(file.FullName) is DateTime talk) s.LastActivityUtc = talk;
+                    }
+                    if (reg != null && reg.Waiting)
                     {
                         s.Status = Status.Needs; s.Badge = "等待确认";
                         if (reg.StatusAtMs > 0) s.LastActivityUtc = DateTimeOffset.FromUnixTimeMilliseconds(reg.StatusAtMs).UtcDateTime;
@@ -573,6 +584,23 @@ namespace AgentTray
         }
 
         /// <summary>Last conversational record is an assistant tool_use with no result yet.</summary>
+        /// <summary>Timestamp of the last user or assistant message of the main conversation, null if none is near the end.</summary>
+        private static DateTime? LastTalkUtc(string path)
+        {
+            var lines = Tail.Lines(path, 256 * 1024);
+            for (int i = lines.Count - 1; i >= 0; i--)
+            {
+                var e = Tail.Parse(lines[i]);
+                if (e == null) continue;
+                string type = e.Value.Str("type");
+                if (type != "user" && type != "assistant") continue;
+                if (e.Value.Obj("isSidechain")?.ValueKind == JsonValueKind.True) continue;
+                if (DateTime.TryParse(e.Value.Str("timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var t))
+                    return t;
+            }
+            return null;
+        }
+
         private static bool PendingToolUse(string path)
         {
             var lines = Tail.Lines(path, 96 * 1024);
